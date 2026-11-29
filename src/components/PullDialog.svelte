@@ -1,8 +1,8 @@
 <script lang="ts">
   // Pull, like Tower's Pull sheet: pick the branch to pull from (the
   // upstream by default, or any other remote branch), merge or rebase,
-  // and whether to set uncommitted changes aside for it. The two choices
-  // draw what the history will look like, from the real commit counts.
+  // and whether to set uncommitted changes aside for it. A small drawing
+  // shows what the history will look like, from the real commit counts.
   import { api } from "../lib/api";
   import * as act from "../lib/actions";
   import { app } from "../lib/state.svelte";
@@ -32,6 +32,8 @@
 
   let from = $state(initial());
   let rebase = $state(app.pullDialog?.rebase ?? app.settings.pullRebase);
+  /** Changed here: then it's remembered, like Tower's checkbox. */
+  let rebaseTouched = false;
   let autostash = $state(app.settings.pullAutostash);
   let track = $state(false);
   let counts = $state<{ incoming: number; outgoing: number } | null>(null);
@@ -131,10 +133,16 @@
   async function pull(e?: Event) {
     e?.preventDefault();
     if (!canPull || picking) return;
+    let save = false;
     if (changed && autostash !== app.settings.pullAutostash) {
       app.settings.pullAutostash = autostash;
-      app.saveSettings();
+      save = true;
     }
+    if (rebaseTouched && rebase !== app.settings.pullRebase) {
+      app.settings.pullRebase = rebase;
+      save = true;
+    }
+    if (save) app.saveSettings();
     const opts = { from, rebase, autostash: changed ? autostash : false, track: track && !upstream };
     const pending = fetching;
     onclose();
@@ -159,7 +167,7 @@
   };
 
   // The little graphs: the shared commit on the left, time going right.
-  const W = 216, H = 56, X0 = 10, TOP = 13, BOT = 41;
+  const W = 200, H = 56, X0 = 10, TOP = 13, BOT = 41, MID = (TOP + BOT) / 2;
   /** Up to 4 dots for a count (while counting: 2 in, 1 out). */
   const dots = (k: number | undefined, fallback: number) => Math.min(4, Math.max(1, k ?? fallback));
 </script>
@@ -232,62 +240,65 @@
       {#if choosing}
         {@const inN = dots(counts?.incoming, 2)}
         {@const outN = dots(counts?.outgoing, 1)}
-        <!-- One spacing for both drawings, as wide as the longer one allows. -->
-        {@const STEP = Math.min(50, (W - 2 * X0) / (inN + outN))}
+        {@const STEP = Math.min(40, (W - 2 * X0) / (inN + outN))}
         {@const mx = X0 + (Math.max(inN, outN) + 1) * STEP}
-        <div class="choices" class:guess={!counts} role="radiogroup" aria-label="How to bring the commits in">
-          <button type="button" role="radio" aria-checked={!rebase} class="choice" class:on={!rebase} onclick={() => (rebase = false)}>
-            <svg viewBox="0 0 {W} {H}" aria-hidden="true">
+        <!-- Only as wide as the drawing, so the words sit right beside it. -->
+        {@const vw = (rebase ? X0 + (inN + outN) * STEP : mx) + X0}
+        <!-- What the history will look like, for the choice below. -->
+        <div class="preview" class:guess={!counts} aria-hidden="true">
+          <svg viewBox="0 0 {vw} {H}" style:width="{vw}px">
+            {#if rebase}
+              <path class="edge in" d="M{X0} {MID} H{X0 + inN * STEP}" />
+              <path class="edge out" d="M{X0 + inN * STEP} {MID} H{X0 + (inN + outN) * STEP}" />
+              <circle class="dot base" cx={X0} cy={MID} r="4.5" />
+              {#each Array(inN) as _, i}<circle class="dot in" cx={X0 + (i + 1) * STEP} cy={MID} r="4.5" />{/each}
+              {#each Array(outN) as _, i}<circle class="dot moved" cx={X0 + (inN + i + 1) * STEP} cy={MID} r="4.5" />{/each}
+            {:else}
               <path class="edge in" d="M{X0} {BOT} C{X0 + STEP * 0.6} {BOT} {X0 + STEP * 0.4} {TOP} {X0 + STEP} {TOP} H{X0 + inN * STEP} C{mx - STEP * 0.4} {TOP} {mx - STEP * 0.6} {BOT} {mx} {BOT}" />
               <path class="edge out" d="M{X0} {BOT} H{mx}" />
               <circle class="dot base" cx={X0} cy={BOT} r="4.5" />
               {#each Array(inN) as _, i}<circle class="dot in" cx={X0 + (i + 1) * STEP} cy={TOP} r="4.5" />{/each}
               {#each Array(outN) as _, i}<circle class="dot out" cx={X0 + (i + 1) * STEP} cy={BOT} r="4.5" />{/each}
               <circle class="dot merge" cx={mx} cy={BOT} r="6.5" />
-            </svg>
-            <span class="name">Merge</span>
-            <span class="what">Keeps both lines of work and joins them with a merge commit.</span>
-          </button>
-          <button type="button" role="radio" aria-checked={rebase} class="choice" class:on={rebase} onclick={() => (rebase = true)}>
-            <svg viewBox="0 0 {W} {H}" aria-hidden="true">
-              <path class="edge in" d="M{X0} {BOT} H{X0 + inN * STEP}" />
-              <path class="edge out" d="M{X0 + inN * STEP} {BOT} H{X0 + (inN + outN) * STEP}" />
-              <circle class="dot base" cx={X0} cy={BOT} r="4.5" />
-              {#each Array(inN) as _, i}<circle class="dot in" cx={X0 + (i + 1) * STEP} cy={BOT} r="4.5" />{/each}
-              {#each Array(outN) as _, i}<circle class="dot moved" cx={X0 + (inN + i + 1) * STEP} cy={BOT} r="4.5" />{/each}
-            </svg>
-            <span class="name">Rebase</span>
-            <span class="what">Moves {counts?.outgoing ? `${into}'s ${n(counts.outgoing, "commit")}` : `${into}'s commits`} on top, in one straight line. They get new ids.</span>
-          </button>
+            {/if}
+          </svg>
+          <span>{rebase
+            ? `${counts?.outgoing === 1 ? `${into}'s commit goes` : counts?.outgoing ? `${into}'s ${counts.outgoing} commits go` : `${into}'s own commits go`} on top, in one straight line.`
+            : "Both lines of work are joined by a merge commit."}</span>
         </div>
       {:else if fastForward}
         <p class="single"><Icon name="check" size={14} /><span>{into} has nothing of its own since, so it just moves up to {from}. No merge commit, nothing rewritten.</span></p>
       {/if}
 
-      {#if changed || !upstream}
-        <div class="options">
-          {#if changed}
-            <label class="switch">
-              <input type="checkbox" bind:checked={autostash} />
-              <span class="track" aria-hidden="true"></span>
-              <span class="text">Set my uncommitted changes aside, and put them back after<small>{n(changed, "changed file")}. Without this, the pull stops if they're in the way.</small></span>
-            </label>
-          {/if}
-          {#if !upstream}
-            <label class="switch">
-              <input type="checkbox" bind:checked={track} />
-              <span class="track" aria-hidden="true"></span>
-              <span class="text">Track {from || "this branch"} from now on<small>{into} has no upstream yet; Pull and Push would use this one.</small></span>
-            </label>
-          {/if}
-        </div>
-      {/if}
+      <div class="options">
+        <label class="switch">
+          <input type="checkbox" bind:checked={rebase} onchange={() => (rebaseTouched = true)} />
+          <span class="track" aria-hidden="true"></span>
+          <span class="text">Rebase instead of merging<small>{rebase
+            ? `Puts ${into}'s own commits on top of ${from || "the branch"}'s. They get new ids; no merge commit.`
+            : `Joins ${from || "the branch"} into ${into} with a merge commit when both have new commits.`}</small></span>
+        </label>
+        {#if changed}
+          <label class="switch">
+            <input type="checkbox" bind:checked={autostash} />
+            <span class="track" aria-hidden="true"></span>
+            <span class="text">Set my uncommitted changes aside, and put them back after<small>{n(changed, "changed file")}. Without this, the pull stops if they're in the way.</small></span>
+          </label>
+        {/if}
+        {#if !upstream}
+          <label class="switch">
+            <input type="checkbox" bind:checked={track} />
+            <span class="track" aria-hidden="true"></span>
+            <span class="text">Track {from || "this branch"} from now on<small>{into} has no upstream yet; Pull and Push would use this one.</small></span>
+          </label>
+        {/if}
+      </div>
     {/if}
 
     <footer>
       <button type="button" class="btn" onclick={onclose}>Cancel</button>
       <button type="submit" class="btn primary" bind:this={pullButton} disabled={!canPull || !remotes.length}>
-        {!counts || fastForward || upToDate ? "Pull" : rebase ? "Pull with rebase" : "Pull and merge"}
+        {fastForward ? "Pull" : rebase ? "Pull with rebase" : counts && !upToDate ? "Pull and merge" : "Pull"}
       </button>
     </footer>
   </form>
@@ -345,18 +356,10 @@
   .spin { width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid var(--line); border-top-color: var(--ink-3); animation: spin 0.8s linear infinite; }
   @keyframes spin { to { rotate: 360deg; } }
 
-  /* Merge or rebase, each drawn as the history it leaves. */
-  .choices { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 16px 20px 0; }
-  .choice {
-    display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 12px 14px 13px; text-align: left;
-    border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink);
-  }
-  .choice:hover:not(.on) { border-color: var(--ink-3); }
-  .choice.on { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
-  .choice:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-  .choice svg { width: 100%; height: auto; margin: 2px 0 8px; overflow: visible; }
-  .name { font-weight: 700; font-size: calc(var(--fs) * 13.5); }
-  .what { color: var(--ink-2); font-size: calc(var(--fs) * 12); line-height: 1.45; }
+  /* The history the pull leaves, for the choice made below. */
+  .preview { display: flex; align-items: center; gap: 14px; margin: 14px 20px 0 72px; padding: 8px 14px 8px 10px; border-radius: 10px; background: var(--surface-2); }
+  .preview svg { flex: none; height: auto; overflow: visible; }
+  .preview span { color: var(--ink-2); font-size: calc(var(--fs) * 12); line-height: 1.45; }
   .guess svg { opacity: 0.4; }
   .edge { fill: none; stroke-width: 2.2; stroke-linecap: round; }
   .edge.in { stroke: var(--lane-3); }
@@ -373,7 +376,7 @@
   .single :global(svg) { color: var(--accent); flex: none; margin-top: 3px; }
 
   /* Options as switches. */
-  .options { display: flex; flex-direction: column; gap: 12px; padding: 18px 20px 0; }
+  .options { display: flex; flex-direction: column; gap: 12px; padding: 16px 20px 0; }
   .switch { position: relative; display: flex; align-items: flex-start; gap: 10px; }
   .switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
   .track {
@@ -391,14 +394,13 @@
   .text small { color: var(--ink-3); font-size: calc(var(--fs) * 12); }
 
   footer { display: flex; justify-content: flex-end; gap: 8px; padding: 20px 20px 16px; }
-  footer .primary { min-width: 128px; }
+  footer .primary { min-width: 128px; justify-content: center; }
 
   @media (prefers-reduced-motion: reduce) {
     .sheet, .spin { animation: none; }
     .track, .track::after { transition: none; }
   }
   @media (max-width: 520px) {
-    .choices { grid-template-columns: 1fr; }
-    .status { margin-left: 20px; }
+    .status, .preview { margin-left: 20px; }
   }
 </style>

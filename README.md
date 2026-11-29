@@ -333,8 +333,9 @@ Click a group to expand it.
   that name and tracks something else, Arbor asks for another name instead
   of switching to the wrong branch
 - **Pull from any branch**, as in Tower: the Pull dialog (right-click Pull, or
-  Ctrl+Shift+L) pulls any remote branch into the current one, by merge or
-  rebase, shows how many commits it brings in, can stash your uncommitted
+  Ctrl+Shift+L) pulls any remote branch into the current one, merging or,
+  with "Rebase instead of merging" ticked (remembered for next time),
+  rebasing; it shows how many commits it brings in, can stash your uncommitted
   changes and put them back afterwards, and can make it the branch's
   upstream. Right-click a remote branch (or drag it onto the current one)
   for "Pull origin/x into main", with or without rebase. Pulling a branch
