@@ -334,11 +334,11 @@
                     oncontextmenu={(e) => { e.stopPropagation(); pillMenu(e, l, row); }}
                     use:draggable={() => d}
                     use:dropTarget={{ accepts: act.acceptsOnBranch(l.name, l.kind === "head"), drop: (p, e) => act.dropOnBranch(p, l.name, e) }}>
-                    {#if l.kind === "remote"}<Icon name="remote" size={11} />{/if}{l.name}
+                    {#if l.kind === "remote"}<Icon name="remote" size={11} />{/if}<span class="pn">{l.name}</span>
                   </span>
                 {:else}
                   <span class="pill tag" role="button" tabindex="-1" title={l.name} oncontextmenu={(e) => { e.stopPropagation(); pillMenu(e, l, row); }}>
-                    <Icon name="tag" size={10} />{l.name}
+                    <Icon name="tag" size={10} /><span class="pn">{l.name}</span>
                   </span>
                 {/if}
               {/each}

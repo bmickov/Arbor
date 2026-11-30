@@ -326,13 +326,16 @@ Click a group to expand it.
 - Drag a commit onto the current branch to cherry-pick it
 - **Conflict prediction**: merging or rebasing a branch that would conflict
   says so first, listing the files, so you can cancel or go ahead
-- Fetch (with prune), pull (merge or rebase), push with rejection handling
+- Fetch, pull (merge or rebase), push with rejection handling. Every fetch,
+  including the one a pull does and the background one, prunes: branches
+  deleted on the remote are marked "gone", and Arbor says so, with a link to
+  Branches Review
   (a rejected push of the current branch offers to pull, then push again)
 - **Check out remote branches** from the branch menu in the toolbar, the
   branch switcher (Ctrl+P) or the sidebar; if a local branch already has
   that name and tracks something else, Arbor asks for another name instead
   of switching to the wrong branch
-- **Pull from any branch**, as in Tower: the Pull dialog (right-click Pull, or
+- **Pull from any branch**, as in Tower: the Pull dialog (the ▾ beside Pull, or
   Ctrl+Shift+L) pulls any remote branch into the current one, merging or,
   with "Rebase instead of merging" ticked (remembered for next time),
   rebasing; it shows how many commits it brings in, can stash your uncommitted
@@ -433,7 +436,7 @@ Click a group to expand it.
 
 - Stash with a message, optionally including new files or keeping staged changes
 - Apply, apply-and-remove, delete, or turn a stash into a branch
-- **Snapshots** (right-click Stash, or the command palette): save every
+- **Snapshots** (the ▾ beside Stash, or the command palette): save every
   current change, new files included, as a stash while your working copy
   stays exactly as it is. "Go back to this point…" on any stash makes the
   working copy what it holds, saving where you are now as a snapshot first
@@ -450,7 +453,7 @@ Click a group to expand it.
 - Ctrl+Z undoes commits, amends, staging, discards (even of untracked files),
   merges, rebases, history rewrites, cherry-picks, reverts, resets, checkouts,
   branch and tag creation, deletion and renames, stash operations, and remote changes
-- **Undo history**: right-click Undo to see recent operations and undo back
+- **Undo history**: the ▾ beside Undo (or right-click it) to see recent operations and undo back
   to any of them in one go
 - The undo history lives in `.git/arbor/undo.json`, so it survives restarts
 - Undo refuses rather than guesses when the repository changed since the operation

@@ -95,7 +95,7 @@
     if (!remote || fetchedRemotes.has(remote) || !app.path || !into) return;
     fetchedRemotes.add(remote);
     const path = app.path;
-    const p: Promise<void> = api.fetch(path, remote, false)
+    const p: Promise<void> = api.fetch(path, remote, true)
       .then(async () => {
         app.noteFetched(path);
         if (app.path === path) await app.refresh();
@@ -180,7 +180,9 @@
     <header>
       <div>
         <h2 id="pd-title">{into ? `Pull into ${into}` : "Pull"}</h2>
-        <p class="sub">{into ? "Fetch a branch and bring its new commits into this one." : "Check out a branch first: commits are pulled into the branch you're on."}</p>
+        <p class="sub">{!into ? "Check out a branch first: commits are pulled into the branch you're on."
+          : app.refs?.local.find((b) => b.isHead)?.upstreamGone ? `The remote branch ${into} tracked was deleted. Choose another to pull from.`
+          : "Fetch a branch and bring its new commits into this one."}</p>
       </div>
       <button type="button" class="close" aria-label="Close" onclick={onclose}><Icon name="x" size={14} /></button>
     </header>

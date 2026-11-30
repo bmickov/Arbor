@@ -645,7 +645,7 @@ export async function addRemote() {
   if (r.button !== "confirm") return;
   const name = String(r.values.name).trim();
   await app.act("Adding remote", () => api.addRemote(P(), name, String(r.values.url).trim()), { success: `Added ${name}.` });
-  await app.act("Fetching", (c) => api.fetch(P(), name, false, c));
+  await app.act("Fetching", (c) => api.fetch(P(), name, true, c));
 }
 
 export function remoteMenu(e: MouseEvent, name: string) {
@@ -1403,12 +1403,18 @@ export async function lfsLock(path: string, unlock = false) {
 /** The undo steps, newest first; pick one to undo back to (and including) it. */
 export async function undoMenu(e: MouseEvent) {
   e.preventDefault();
+  const items = await undoItems();
+  if (items) menu.fromEvent(e, items, "Undo history");
+}
+
+/** The undo history as menu items (newest first), or null when there's nothing to undo. */
+export async function undoItems(): Promise<MenuItem[] | null> {
   const list = await api.undoList(P()).catch(() => []); // newest first
   if (!list.length) {
     toasts.push("info", "Nothing to undo.");
-    return;
+    return null;
   }
-  menu.fromEvent(e, list.slice(0, 20).map((u, i) => ({
+  return list.slice(0, 20).map((u, i) => ({
     label: u.label,
     hint: relTime(u.time),
     action: async () => {
@@ -1418,5 +1424,5 @@ export async function undoMenu(e: MouseEvent) {
         await app.undo();
       }
     },
-  })), "Undo history");
+  }));
 }

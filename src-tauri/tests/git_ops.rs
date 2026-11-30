@@ -2668,3 +2668,30 @@ fn files_with_markers_finds_unresolved_conflicts_only() {
     let all = ["a.txt", "b.txt", "c.txt", "d.txt", "missing.txt"].map(String::from).to_vec();
     assert_eq!(git::conflict::files_with_markers(&r.path, &all).unwrap(), vec!["a.txt".to_string(), "c.txt".to_string()]);
 }
+
+#[test]
+fn pull_prunes_branches_deleted_on_the_remote() {
+    let (a, _bare, _dest, b) = origin_and_clone();
+    // A topic branch on origin, checked out in b so b tracks it.
+    a.git(&["checkout", "-qb", "topic"]);
+    a.write("t.txt", "t\n");
+    a.commit_all("topic work");
+    git::remote::push(&a.path, Some("topic"), Some("origin"), false, false, true, None, None).unwrap();
+    git_in(&b, &["fetch", "-q"]);
+    git::branches::checkout_remote(&b, "origin/topic", None).unwrap();
+    git_in(&b, &["checkout", "-q", "main"]);
+
+    // Merged and deleted on origin (as a merged pull request is), with a new commit on main.
+    a.git(&["checkout", "-q", "main"]);
+    a.write("m.txt", "m\n");
+    a.commit_all("main moves on");
+    git::remote::push(&a.path, Some("main"), Some("origin"), false, false, false, None, None).unwrap();
+    git_in(&a.path, &["push", "-q", "origin", "--delete", "topic"]);
+
+    // A plain pull, no Fetch first: topic's upstream is now marked gone.
+    git::remote::pull(&b, false, None, None).unwrap();
+    let refs = git::branches::refs(&b).unwrap();
+    let topic = refs.local.iter().find(|x| x.name == "topic").unwrap();
+    assert!(topic.upstream_gone, "topic should be marked gone after the pull");
+    assert!(!refs.remotes.iter().flat_map(|r| &r.branches).any(|x| x.full_name == "origin/topic"));
+}

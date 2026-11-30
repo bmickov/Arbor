@@ -13,7 +13,8 @@
   type Filter = "all" | "merged" | "stale" | "gone" | "unmerged";
   let review = $state<Review | null>(null);
   let base = $state<string | null>(null);
-  let filter = $state<Filter>("all");
+  let filter = $state<Filter>(app.reviewFilter ?? "all");
+  app.reviewFilter = null;
   let staleDays = $state(90);
   let loading = $state(false);
   const picked = new SvelteSet<string>();

@@ -224,6 +224,10 @@ class App {
   fileHistoryPath = $state<string | null>(null);
   /** The commit File history should start on (it was opened from that commit). */
   fileHistoryAt: string | null = null;
+  /** The filter Branches Review should open with (set just before showing it). */
+  reviewFilter: "gone" | null = null;
+  /** Per repository, the branches already known to have lost their remote branch. */
+  private goneSeen = new Map<string, Set<string>>();
   compare = $state<{ base: string; target: string } | null>(null);
   browse = $state<{ rev: string; label: string } | null>(null);
   historyQuery = $state("");
@@ -524,7 +528,7 @@ class App {
         try {
           const behind = () => (p === this.path ? this.status?.behind : library.summaries[p]?.behind) ?? 0;
           const before = behind();
-          await api.fetch(p, null, false);
+          await api.fetch(p, null, true);
           this.noteFetched(p);
           if (p === this.path) await this.refresh();
           else await library.refreshSummaries([p]);
@@ -711,6 +715,7 @@ class App {
       const before = this.status;
       this.status = status;
       this.refs = refs;
+      this.noteGone(p, refs);
       this.stashes = stashes;
       this.undoTop = undo[0] ?? null;
       if (this.selectedStash !== null && !stashes.some((s) => s.index === this.selectedStash)) this.selectedStash = null;
@@ -749,6 +754,22 @@ class App {
         this.refresh(withLog);
       }
     }
+  }
+
+  /** A fetch or pull that finds remote branches deleted (a merged pull request,
+   *  say) says so once, with a way to clean up the local branches left behind. */
+  private noteGone(path: string, refs: Refs) {
+    const gone = new Set(refs.local.filter((b) => b.upstreamGone).map((b) => b.name));
+    const seen = this.goneSeen.get(path);
+    this.goneSeen.set(path, gone);
+    if (!seen) return; // First look at this repository: nothing is news yet.
+    const fresh = [...gone].filter((n) => !seen.has(n));
+    if (!fresh.length) return;
+    toasts.push(
+      "info",
+      fresh.length === 1 ? `The remote branch for ${fresh[0]} was deleted.` : `The remote branches for ${fresh.length} of your branches were deleted.`,
+      { label: "Review", run: () => ((this.reviewFilter = "gone"), (this.view = "review")) },
+    );
   }
 
   /** Show the history of another branch (or "all", "head"), from its newest commit. */

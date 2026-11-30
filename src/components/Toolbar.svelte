@@ -24,7 +24,22 @@
       { label: "Pull from another branch…", hint: keyText("Ctrl+Shift+L"), action: () => (app.pullDialog = { from: "" }) },
     ];
   }
+  const stashItems = (): MenuItem[] => [
+    { label: "Stash changes…", hint: keyText("Ctrl+Shift+S"), action: () => act.stashChanges() },
+    { label: "Save a snapshot…", hint: "keeps your changes", action: () => act.snapshot() },
+  ];
+  /** The ▾ beside a button: its menu, under the pair of them. */
+  async function dropdown(e: MouseEvent, items: MenuItem[] | null | Promise<MenuItem[] | null>, title: string | null = null) {
+    const group = (e.currentTarget as HTMLElement).closest(".split") as HTMLElement;
+    const list = await items;
+    if (!list) return;
+    const r = group.getBoundingClientRect();
+    menu.open(r.left, r.bottom + 4, list, title);
+  }
   const nothingToStash = $derived(!!st && !st.staged.length && !st.unstaged.length);
+  const pullOff = $derived(!!app.busy || !st?.branch || noRemote || unborn);
+  const stashOff = $derived(!!app.busy || unborn || midOperation || nothingToStash);
+  const undoOff = $derived(!!app.busy || !app.undoTop);
   const NO_REMOTE = "This repository has no remotes yet. Add one with + next to Remotes in the sidebar.";
   const NO_COMMIT = "Make a first commit first.";
 
@@ -90,7 +105,7 @@
     return m < 1 ? " · fetched just now" : ` · fetched ${m} min ago`;
   });
 
-  const undoTitle = $derived(app.undoTop ? keyText(`Undo “${app.undoTop.label}” (Ctrl+Z) · right-click for history`) : "Nothing to undo");
+  const undoTitle = $derived(app.undoTop ? keyText(`Undo “${app.undoTop.label}” (Ctrl+Z)`) : "Nothing to undo");
 </script>
 
 <header class="bar">
@@ -115,12 +130,15 @@
     <button class="tool" onclick={act.fetchAll} disabled={!!app.busy || noRemote} title={noRemote ? NO_REMOTE : `Fetch from all remotes${fetchedAgo}`}>
       <Icon name="fetch" /><span>Fetch</span>
     </button>
-    <button class="tool" onclick={() => act.pull()} disabled={!!app.busy || !st?.branch || noRemote || unborn}
-      title={noRemote ? NO_REMOTE : unborn ? NO_COMMIT : !st?.branch ? "Check out a branch to pull into it" : st?.upstream ? `Pull from ${st.upstream} (right-click for more)` : "Choose a remote branch to pull from"}
-      oncontextmenu={(e) => menu.fromEvent(e, pullMenu())}>
-      <Icon name="pull" /><span>Pull</span>
-      {#if st?.behind}<b class="count">{st.behind}</b>{/if}
-    </button>
+    <div class="split" class:off={pullOff}>
+      <button class="tool" onclick={() => act.pull()} disabled={pullOff}
+        title={noRemote ? NO_REMOTE : unborn ? NO_COMMIT : !st?.branch ? "Check out a branch to pull into it" : st?.upstream ? `Pull from ${st.upstream}` : "Choose a remote branch to pull from"}
+        oncontextmenu={(e) => menu.fromEvent(e, pullMenu())}>
+        <Icon name="pull" /><span>Pull</span>
+        {#if st?.behind}<b class="count">{st.behind}</b>{/if}
+      </button>
+      <button class="more" onclick={(e) => dropdown(e, pullMenu())} disabled={pullOff} aria-label="More ways to pull" title="Pull with the other mode, or from another branch"><Icon name="down" size={10} /></button>
+    </div>
     <button class="tool" onclick={() => act.push()} disabled={!!app.busy || !st?.branch || noRemote || unborn} title={noRemote ? NO_REMOTE : unborn ? NO_COMMIT : st?.upstream ? `Push to ${st.upstream}` : "Push and track a new remote branch"}>
       <Icon name="push" /><span>Push</span>
       {#if st?.ahead}<b class="count">{st.ahead}</b>{/if}
@@ -129,20 +147,23 @@
       <Icon name="sync" /><span>Sync</span>
     </button>
     <span class="gap"></span>
-    <button class="tool" onclick={() => act.stashChanges()} disabled={!!app.busy || unborn || midOperation || nothingToStash}
-      title={unborn ? NO_COMMIT : midOperation ? "Finish or abort the merge, rebase or cherry-pick in progress first." : nothingToStash ? "Nothing to stash: the working copy is clean" : "Stash your changes (right-click to save a snapshot instead)"}
-      oncontextmenu={(e) => menu.fromEvent(e, [
-        { label: "Stash changes…", hint: keyText("Ctrl+Shift+S"), action: () => act.stashChanges() },
-        { label: "Save a snapshot…", hint: "keeps your changes", action: () => act.snapshot() },
-      ])}>
-      <Icon name="stash" /><span>Stash</span>
-    </button>
+    <div class="split" class:off={stashOff}>
+      <button class="tool" onclick={() => act.stashChanges()} disabled={stashOff}
+        title={unborn ? NO_COMMIT : midOperation ? "Finish or abort the merge, rebase or cherry-pick in progress first." : nothingToStash ? "Nothing to stash: the working copy is clean" : "Stash your changes"}
+        oncontextmenu={(e) => menu.fromEvent(e, stashItems())}>
+        <Icon name="stash" /><span>Stash</span>
+      </button>
+      <button class="more" onclick={(e) => dropdown(e, stashItems())} disabled={stashOff} aria-label="More ways to stash" title="Stash, or save a snapshot that keeps your changes"><Icon name="down" size={10} /></button>
+    </div>
     <button class="tool" onclick={(e) => act.flowMenu(e)} disabled={!!app.busy} title="Git-flow: start and finish features, releases and hotfixes">
       <Icon name="flow" /><span>Git-flow</span>
     </button>
-    <button class="tool" onclick={() => app.undo()} oncontextmenu={(e) => act.undoMenu(e)} data-undo disabled={!!app.busy || !app.undoTop} title={undoTitle}>
-      <Icon name="undo" /><span>Undo</span>
-    </button>
+    <div class="split" class:off={undoOff}>
+      <button class="tool" onclick={() => app.undo()} oncontextmenu={(e) => act.undoMenu(e)} data-undo disabled={undoOff} title={undoTitle}>
+        <Icon name="undo" /><span>Undo</span>
+      </button>
+      <button class="more" onclick={(e) => dropdown(e, act.undoItems(), "Undo history")} disabled={undoOff} aria-label="Undo history" title="Undo history: undo several actions at once"><Icon name="down" size={10} /></button>
+    </div>
   </div>
 
   <div class="right">
@@ -179,8 +200,20 @@
   }
   .tool span { font-size: calc(var(--fs) * 11); font-weight: 600; }
   .tool:hover:not(:disabled) { background: var(--surface-3); color: var(--ink); }
+  /* A button with a menu: the ▾ beside it opens the menu (right-click does too).
+     Hovering either half lights both, with a hairline between them. */
+  .split { position: relative; display: flex; align-items: stretch; border-radius: var(--radius); }
+  /* Tight: the ▾ sits just past the label, like Tower's. */
+  .split .tool { min-width: 0; padding: 4px 1px 3px 8px; border-radius: var(--radius) 0 0 var(--radius); }
+  .more {
+    display: grid; place-items: start center; width: 13px; padding: 10px 2px 0 0; box-sizing: content-box;
+    border-radius: 0 var(--radius) var(--radius) 0; color: var(--ink-3);
+  }
+  .split:not(.off):hover { background: var(--surface-3); }
+  .more:hover:not(:disabled) { color: var(--ink); }
+  .more:disabled { opacity: 0.45; }
   .count {
-    position: absolute; top: 1px; right: 8px; min-width: 16px; height: 16px; padding: 0 4px;
+    position: absolute; top: 1px; left: calc(50% + 2px); min-width: 16px; height: 16px; padding: 0 4px;
     border-radius: 8px; font-size: calc(var(--fs) * 10); line-height: 16px; background: var(--accent); color: var(--accent-ink);
   }
 

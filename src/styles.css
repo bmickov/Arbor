@@ -203,6 +203,9 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--focus); outline-
   background: color-mix(in srgb, var(--c) 14%, var(--surface));
   color: color-mix(in srgb, var(--c) 70%, var(--ink));
 }
+/* The name in its own box: an ellipsis needs one (a flex container's bare text can't show it). */
+.pill .pn { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pill svg { flex: none; }
 .pill.head { background: var(--c); color: var(--surface); border-color: var(--c); }
 .pill.remote { border-style: dashed; font-weight: 500; }
 .pill.tag { border-radius: 3px; --c: var(--ink-3); }

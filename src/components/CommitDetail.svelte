@@ -190,7 +190,7 @@
         <span class="avatar" style:--h={authorHue(info.author.email)}>{initials(info.author.name)}</span>
         <div class="who">
           <span><b>{info.author.name}</b> <span class="faint selectable">{info.author.email}</span></span>
-          <span class="faint" title="Authored">{fullDate(info.author.time)}{#if !sameCommitter} · committed by {info.committer.name}{/if}</span>
+          <span class="faint" title="Authored">{fullDate(info.author.time)}{#if !sameCommitter}{` · committed by ${info.committer.name}`}{/if}</span>
         </div>
         {#if verified?.oid === info.oid && verified.v}
           {@const v = verified.v}

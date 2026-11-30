@@ -213,7 +213,7 @@ pub fn pull_from(repo_path: &str, from: Option<&str>, rebase: bool, autostash: b
         Some(f) => {
             let (remote, name) = split_remote_branch(&repo, f)
                 .ok_or_else(|| Error::Msg(format!("'{f}' isn't a branch of one of this repository's remotes.")))?;
-            fetch_one(&repo, &remote, false, creds, progress)?;
+            fetch_one(&repo, &remote, true, creds, progress)?;
             let full = format!("{remote}/{name}");
             repo.find_branch(&full, BranchType::Remote)
                 .map_err(|_| Error::Msg(format!("{remote} has no branch '{name}' (any more).")))?;
@@ -226,7 +226,7 @@ pub fn pull_from(repo_path: &str, from: Option<&str>, rebase: bool, autostash: b
                 .ok()
                 .and_then(|b| b.as_str().ok().map(|s| s.to_string()))
                 .ok_or_else(|| Error::Msg(format!("'{branch}' doesn't track a remote branch. Push it first, or set its upstream.")))?;
-            fetch_one(&repo, &remote, false, creds, progress)?;
+            fetch_one(&repo, &remote, true, creds, progress)?;
             let b = repo.find_branch(&branch, BranchType::Local)?;
             let up = b.upstream().map_err(|_| Error::Msg(format!("The upstream of '{branch}' no longer exists on {remote}.")))?;
             let name = up.name()?.unwrap_or("").to_string();
