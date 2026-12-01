@@ -4,7 +4,7 @@
   import { draggable, dropTarget, type Payload } from "../lib/drag.svelte";
   import { authorHue, initials, laneVar, relTime, fullDate } from "../lib/format";
   import { app, NO_FILTER } from "../lib/state.svelte";
-  import { menu } from "../lib/ui.svelte";
+  import { menu, type MenuItem } from "../lib/ui.svelte";
   import { untrack } from "svelte";
   import CommitDetail from "./CommitDetail.svelte";
   import GraphCell from "./GraphCell.svelte";
@@ -98,15 +98,33 @@
   let placedRows: CommitRow[] | null = null;
   let placedRow = 0;
 
+  // The rows follow the scroll at once; the saved position (which the
+  // session is saved from) only once scrolling pauses, not on every frame.
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
   function remember() {
     if (!scroller) return;
     const top = scroller.scrollTop;
     scrollTop = top;
     const i = Math.floor(top / ROW);
     anchor = top >= ROW / 2 && rows[i] ? { oid: rows[i].oid, offset: top - i * ROW } : null;
-    app.historyAnchor = anchor;
-    app.historyScroll = Math.round(top);
+    clearTimeout(saveTimer);
+    const a = anchor, path = app.path;
+    pending = () => {
+      // Not into another repository's tab, if it changed in the meantime.
+      if (app.path !== path) return;
+      app.historyAnchor = a;
+      app.historyScroll = Math.round(top);
+    };
+    saveTimer = setTimeout(flush, 150);
   }
+  let pending: (() => void) | null = null;
+  function flush() {
+    clearTimeout(saveTimer);
+    pending?.();
+    pending = null;
+  }
+  // Leaving the history (another view, another tab) keeps the latest position.
+  $effect(() => flush);
 
   function scrollTo(y: number) {
     if (!scroller) return;
@@ -200,6 +218,28 @@
       app.selectedCommit = rows[j].oid;
       show(j, false);
     }
+  }
+
+  // A commit many branches point at would push its message off the row:
+  // up to three labels show; past that, the one that matters most (the
+  // checked-out branch, then local ones, remote ones, tags) and "+N".
+  const MAX_PILLS = 3;
+  const PILL_ORDER = { head: 0, local: 1, remote: 2, tag: 3 } as const;
+  function pillsFor(refs: RefLabel[]): { shown: RefLabel[]; rest: RefLabel[] } {
+    if (refs.length <= MAX_PILLS) return { shown: refs, rest: [] };
+    const sorted = [...refs].sort((a, b) => PILL_ORDER[a.kind] - PILL_ORDER[b.kind] || a.name.localeCompare(b.name, undefined, { numeric: true }));
+    return { shown: sorted.slice(0, 1), rest: sorted.slice(1) };
+  }
+  function restMenu(e: MouseEvent, rest: RefLabel[], oid: string) {
+    e.stopPropagation();
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const items: MenuItem[] = rest.slice(0, 40).map((l) => ({
+      label: l.name,
+      hint: l.kind === "tag" ? "tag" : l.kind === "remote" ? "remote" : undefined,
+      action: () => (l.kind === "tag" ? act.selectCommit(oid) : act.showHistory(l.name)),
+    }));
+    if (rest.length > 40) items.push({ label: `${rest.length - 40} more`, disabled: true });
+    menu.open(r.left, r.bottom + 2, items, "Also here");
   }
 
   function pillKind(l: RefLabel) {
@@ -306,6 +346,7 @@
       onscroll={remember} onkeydown={key}>
       <div class="spacer" style:height="{rows.length * ROW + (app.logMore ? 56 : 12)}px">
         {#each visible as row, k (row.oid)}
+          {@const pills = pillsFor(row.refs)}
           {@const i = first + k}
           {@const canMove = rewritableIds.has(row.oid)}
           <div class="row" class:sel={app.selectedCommit === row.oid} class:headrow={row.oid === head}
@@ -327,7 +368,7 @@
               <span class="nograph"></span>
             {/if}
             <div class="msg">
-              {#each row.refs as l (l.kind + l.name)}
+              {#each pills.shown as l (l.kind + l.name)}
                 {@const d = pillDrag(l)}
                 {#if d}
                   <span class="pill {pillKind(l)}" role="button" tabindex="-1" style:--c={laneVar(row.graph.color)} title={l.kind === "remote" ? `${l.name} (remote)` : l.name}
@@ -342,6 +383,10 @@
                   </span>
                 {/if}
               {/each}
+              {#if pills.rest.length}
+                <button type="button" class="pill extra" tabindex="-1" title={pills.rest.map((l) => l.name).slice(0, 20).join("\n") + (pills.rest.length > 20 ? `\n…and ${pills.rest.length - 20} more` : "")}
+                  onclick={(e) => restMenu(e, pills.rest, row.oid)}>+{pills.rest.length}</button>
+              {/if}
               {#if bis}
                 {#if bis.bad === row.oid}<span class="bmark bad" title="Bisect: has the bug">{bis.found === row.oid ? "first bad" : "bad"}</span>
                 {:else if bisGood.has(row.oid)}<span class="bmark good" title="Bisect: works">good</span>
@@ -388,7 +433,7 @@
 
 <style>
   .history { display: grid; grid-template-columns: var(--list-w) 5px 1fr; height: 100%; min-height: 0; background: var(--surface); }
-  .list { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .list { display: flex; flex-direction: column; min-width: 0; min-height: 0; container: hlist / inline-size; }
   .tools { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); }
   .scope {
     display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border-radius: var(--radius);
@@ -450,10 +495,19 @@
   }
   .author { width: calc(var(--fs) * 96); overflow: hidden; text-overflow: ellipsis; color: var(--ink-2); font-size: calc(var(--fs) * 11.5); }
   .date { width: calc(var(--fs) * 68); text-align: right; color: var(--ink-3); font-size: calc(var(--fs) * 11.5); font-variant-numeric: tabular-nums; }
-  .row .pill { height: calc(var(--fs) * 16); padding: 0 5px; font-size: calc(var(--fs) * 10.5); gap: 3px; }
+  .row .pill { height: calc(var(--fs) * 16); padding: 0 5px; font-size: calc(var(--fs) * 10.5); gap: 3px; max-width: calc(var(--fs) * 130); }
   .more { position: absolute; left: 50%; translate: -50% 0; }
 
   .splitter { cursor: col-resize; background: var(--line); border-inline: 2px solid var(--surface); }
   .splitter:hover { background: var(--accent); }
   .detail { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+
+  /* Last, so they win over the rules above. */
+  /* A narrow list (small window, or a wide commit pane) gives the message
+     room: author names go first (the avatar stays, with the name on hover),
+     then the dates narrow. */
+  @container hlist (max-width: 560px) { .author { display: none; } .row .pill { max-width: calc(var(--fs) * 96); } }
+  @container hlist (max-width: 400px) { .date { width: auto; min-width: 0; } .scope { max-width: 38%; } }
+  /* A wide list has room for longer branch names in the labels. */
+  @container hlist (min-width: 900px) { .row .pill { max-width: calc(var(--fs) * 240); } }
 </style>

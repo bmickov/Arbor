@@ -184,7 +184,12 @@ Click a group to expand it.
 - Organise repositories into groups by dragging them; rename or reorder groups
 - "Find repositories in a folder" scans something like `~/code` and adds
   everything inside it in one go, optionally as a group
-- Fetch all repositories (or one group) at once
+- Fetch all repositories (or one group) at once; right-click selected
+  repositories or a group to pull or push them all too, four at a time
+- **Work in several repositories at once**: start a push in one tab, switch
+  to another and fetch or pull there while it runs. Each tab shows a spinner
+  while its repository is busy, and messages from a background tab say
+  which repository they're about
 - The list is a table that fills the window: repository, branch, commits to
   push and pull, changes and stashes, the last commit's message and when it
   was made. Drag the edges in the header to resize columns (double-click to
@@ -353,8 +358,19 @@ Click a group to expand it.
   its pull requests
 - Remotes with a separate push URL (`remote.<name>.pushurl`) push there
 - **Fetch automatically** in the background (every 10 minutes by default), so
-  the counts of commits to pull stay current, with a desktop notification when
-  new commits arrive for a branch (turn it off in Preferences → Diffs & Git)
+  the counts of commits to pull stay current
+- **What's new, as in Tower**: every fetch (yours or the background one, in
+  any open repository) says what came in on *any* remote branch, not just
+  the one checked out: "3 new commits on origin/feature and new branch
+  origin/fix-login", with Pull (when it's your branch), Show, or Open. In the
+  background it's a desktop notification (turn it off in Preferences →
+  Diffs & Git); Fetch all in the repository list names the repositories
+  with something new
+- Large repositories stay quick: the sidebar lists hundreds of remote
+  branches or tags a page at a time, and a commit many branches point at
+  shows a few labels and "+N" (click for the rest)
+- Fits small windows (down to 900×560) and large ones: the sidebar, the
+  history's columns and the diff's buttons adapt to the room they have
 - **Safe force push**: force pushes check the remote first, like
   `--force-with-lease`, and refuse if someone pushed since your last fetch
 - SSH via ssh-agent or `~/.ssh/id_*` keys; HTTPS via your git credential helper,

@@ -127,7 +127,7 @@
   </div>
 
   <div class="center">
-    <button class="tool" onclick={act.fetchAll} disabled={!!app.busy || noRemote} title={noRemote ? NO_REMOTE : `Fetch from all remotes${fetchedAgo}`}>
+    <button class="tool" onclick={() => act.fetchAll()} disabled={!!app.busy || noRemote} title={noRemote ? NO_REMOTE : `Fetch from all remotes${fetchedAgo}`}>
       <Icon name="fetch" /><span>Fetch</span>
     </button>
     <div class="split" class:off={pullOff}>

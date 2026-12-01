@@ -4,6 +4,7 @@ use super::undo;
 use super::{advance_head, err, head_branch, open, tracked_clean, Error, Result};
 use git2::{AutotagOption, BranchType, CertificateCheckStatus, Config, Cred, CredentialType, FetchOptions, FetchPrune, PushOptions, RemoteCallbacks, Repository};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 #[derive(Deserialize, Clone, Debug)]
@@ -145,8 +146,86 @@ fn fetch_one(repo: &Repository, name: &str, prune: bool, creds: Option<Creds>, p
     Ok(())
 }
 
-/// Fetch one remote, or all remotes when `remote` is None.
-pub fn fetch(repo_path: &str, remote: Option<&str>, prune: bool, creds: Option<Creds>, progress: Progress) -> Result<()> {
+/// A remote branch a fetch moved or brought in, as Tower reports them.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchNews {
+    /// "origin/feature".
+    pub name: String,
+    /// Commits it has now that it didn't have (for a new branch: the ones
+    /// on no other branch). Capped at NEWS_CAP.
+    pub commits: usize,
+    /// It didn't exist before the fetch.
+    pub created: bool,
+    /// It was force-pushed: some of its old commits are gone from it.
+    pub forced: bool,
+}
+
+/// Counting stops here: "1000+ new commits" says enough.
+pub const NEWS_CAP: usize = 1000;
+
+/// Every remote-tracking branch and where it points (symbolic ones like origin/HEAD left out).
+fn remote_tips(repo: &Repository) -> HashMap<String, git2::Oid> {
+    let mut out = HashMap::new();
+    if let Ok(refs) = repo.references_glob("refs/remotes/*") {
+        for r in refs.flatten() {
+            if r.kind() != Some(git2::ReferenceType::Direct) {
+                continue;
+            }
+            if let (Ok(name), Some(oid)) = (r.shorthand(), r.target()) {
+                if !name.ends_with("/HEAD") {
+                    out.insert(name.to_string(), oid);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// What changed among the remote branches between two snapshots.
+fn news_between(repo: &Repository, before: &HashMap<String, git2::Oid>, after: &HashMap<String, git2::Oid>) -> Vec<BranchNews> {
+    let count = |push: git2::Oid, hide: &[git2::Oid]| -> usize {
+        let Ok(mut walk) = repo.revwalk() else { return 0 };
+        if walk.push(push).is_err() {
+            return 0;
+        }
+        for h in hide {
+            let _ = walk.hide(*h);
+        }
+        walk.take(NEWS_CAP).count()
+    };
+    // For a new branch: what's on no other branch, local or remote.
+    let locals: Vec<git2::Oid> = repo
+        .branches(Some(BranchType::Local))
+        .map(|it| it.flatten().filter_map(|(b, _)| b.get().target()).collect())
+        .unwrap_or_default();
+    // Counting a new branch's own commits walks past every other branch: for
+    // a first fetch that brings in dozens of branches, just name them.
+    let created = after.keys().filter(|n| !before.contains_key(*n)).count();
+    let mut news: Vec<BranchNews> = after
+        .iter()
+        .filter_map(|(name, &new)| match before.get(name) {
+            Some(&old) if old == new => None,
+            Some(&old) => Some(BranchNews {
+                name: name.clone(),
+                commits: count(new, &[old]),
+                created: false,
+                forced: !repo.graph_descendant_of(new, old).unwrap_or(true),
+            }),
+            None if created > 25 => Some(BranchNews { name: name.clone(), commits: 0, created: true, forced: false }),
+            None => {
+                let others: Vec<git2::Oid> = after.iter().filter(|(n, _)| *n != name).map(|(_, &o)| o).chain(locals.iter().copied()).collect();
+                Some(BranchNews { name: name.clone(), commits: count(new, &others), created: true, forced: false })
+            }
+        })
+        .collect();
+    news.sort_by(|a, b| b.commits.cmp(&a.commits).then_with(|| a.name.cmp(&b.name)));
+    news
+}
+
+/// Fetch one remote, or all remotes when `remote` is None, and say what's
+/// new: every remote branch that moved or appeared, whichever is checked out.
+pub fn fetch(repo_path: &str, remote: Option<&str>, prune: bool, creds: Option<Creds>, progress: Progress) -> Result<Vec<BranchNews>> {
     let repo = open(repo_path)?;
     let names: Vec<String> = match remote {
         Some(r) => vec![r.to_string()],
@@ -155,10 +234,11 @@ pub fn fetch(repo_path: &str, remote: Option<&str>, prune: bool, creds: Option<C
     if names.is_empty() {
         return err("This repository has no remotes.");
     }
+    let before = remote_tips(&repo);
     for n in names {
         fetch_one(&repo, &n, prune, creds.clone(), progress.clone())?;
     }
-    Ok(())
+    Ok(news_between(&repo, &before, &remote_tips(&repo)))
 }
 
 #[derive(Serialize, Debug)]

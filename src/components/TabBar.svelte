@@ -66,7 +66,10 @@
           const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
           insertAt = e.clientX < r.left + r.width / 2 ? i : i + 1;
         }}>
-        {#if st?.conflicts}
+        {#if app.busyIn[t.path]}
+          <!-- Working in this repository (it can be a background tab). -->
+          <span class="spinner" title="{app.busyIn[t.path]}{app.progressIn[t.path] ? `: ${app.progressIn[t.path]}` : '…'}"></span>
+        {:else if st?.conflicts}
           <span class="dot conflict" title="Conflicts"></span>
         {:else if st?.changes}
           <span class="dot dirty" title="{st.changes} uncommitted {st.changes === 1 ? 'change' : 'changes'}"></span>
@@ -106,6 +109,12 @@
   .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
   .dot.dirty { background: var(--lane-1); }
   .dot.conflict { background: var(--danger); }
+  .spinner {
+    width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--line); flex: none;
+    border-top-color: var(--accent); animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
   .behind { font-size: calc(var(--fs) * 11); color: var(--ink-3); font-variant-numeric: tabular-nums; }
   .x { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 5px; color: var(--ink-3); opacity: 0; flex: none; }
   .tab:hover .x, .tab.on .x { opacity: 1; }

@@ -2,10 +2,11 @@
 // choices. Menus, buttons and drag-and-drop all call into these.
 
 import { open as pickFile, save as pickSaveFile } from "@tauri-apps/plugin-dialog";
-import { api, type CommitRow, type MergeOutcome, type PullOutcome, type RebaseAction, type Step } from "./api";
+import { api, type BranchNews, type CommitRow, type MergeOutcome, type PullOutcome, type RebaseAction, type Step } from "./api";
 import type { Payload } from "./drag.svelte";
 import { relTime } from "./format";
 import { branchUrl, commitUrl, fileUrl, hostOf, newPullRequestUrl, pullRequestsUrl, type Host } from "./hosting";
+import { newsText } from "./news";
 import { keyText } from "./platform";
 import { app } from "./state.svelte";
 import { dialog, menu, toasts, type MenuItem } from "./ui.svelte";
@@ -64,13 +65,22 @@ const validBranch = (v: string) =>
 
 // ------------------------------------------------------------------ remote
 
-export async function fetchAll() {
+export async function fetchAll(remote: string | null = null) {
+  const path = P();
   try {
-    await app.run("Fetching", (c) => api.fetch(P(), null, true, c), { success: "Fetched from all remotes." });
-    app.noteFetched(P());
+    const news = await app.run("Fetching", (c, at) => api.fetch(at!, remote, true, c));
+    app.noteFetched(path);
+    if (news) fetchNews(path, news, remote);
   } catch {
     // run() already showed the error.
   }
+}
+
+/** After a fetch you asked for: what came in, on any branch (as Tower says it). */
+function fetchNews(path: string, news: BranchNews[], remote: string | null) {
+  const text = newsText(news);
+  if (!text) return toasts.push("success", remote ? `Fetched ${remote}: nothing new.` : "Fetched: nothing new.");
+  toasts.push("success", `${text}.`, app.newsAction(path, news), 7000);
 }
 
 /**
@@ -88,7 +98,7 @@ export async function pull(opts: { from?: string; rebase?: boolean; autostash?: 
   const rebase = opts.rebase ?? app.settings.pullRebase;
   const autostash = opts.autostash ?? app.settings.pullAutostash;
   const into = app.headBranch ?? "HEAD";
-  const r = await app.act(opts.from ? `Pulling ${opts.from}` : "Pulling", (c) => api.pull(P(), rebase, c, { from: opts.from, autostash }), {
+  const r = await app.act(opts.from ? `Pulling ${opts.from}` : "Pulling", (c, at) => api.pull(at!, rebase, c, { from: opts.from, autostash }), {
     success: (r) => {
       if (r.result === "conflicts" || r.stash === "conflicted") return null;
       if (r.result === "up-to-date") return `${into} already has everything on ${r.from}.`;
@@ -132,7 +142,7 @@ export async function push(branch?: string, remote?: string, forPullRequest = fa
   const first = !!target && !app.refs?.local.find((b) => b.name === target)?.upstream;
   const host = first && !forPullRequest ? hostFor(remote ?? remoteOf(target)) : null;
   try {
-    await app.run("Pushing", (c) => api.push(P(), { branch: target, remote }, c), {
+    await app.run("Pushing", (c, at) => api.push(at!, { branch: target, remote }, c), {
       quiet: true,
       success: (dest) => {
         if (!host || !target) return `Pushed to ${dest}.`;
@@ -177,7 +187,7 @@ export async function push(branch?: string, remote?: string, forPullRequest = fa
 export async function forcePush(branch?: string, remote?: string): Promise<boolean> {
   const target = branch ?? app.headBranch ?? undefined;
   try {
-    await app.run("Force pushing", (c) => api.push(P(), { branch: target, remote, force: true }, c), {
+    await app.run("Force pushing", (c, at) => api.push(at!, { branch: target, remote, force: true }, c), {
       quiet: true,
       success: (d) => `Force pushed to ${d}.`,
     });
@@ -193,7 +203,7 @@ export async function forcePush(branch?: string, remote?: string): Promise<boole
       });
       if (r.button === "confirm") await fetchAll();
       if (r.button === "overwrite") {
-        const ok = await app.act("Force pushing", (c) => api.push(P(), { branch: target, remote, force: true, lease: false }, c), {
+        const ok = await app.act("Force pushing", (c, at) => api.push(at!, { branch: target, remote, force: true, lease: false }, c), {
           success: (d) => `Force pushed to ${d}.`,
         });
         return ok !== undefined;
@@ -213,7 +223,7 @@ export async function sync() {
   const st = app.status;
   if (!app.headBranch) return toasts.push("info", "Check out a branch to sync it.");
   if (st?.upstream) {
-    const r = await app.act("Syncing: pulling", (c) => api.pull(P(), app.settings.pullRebase, c, { autostash: app.settings.pullAutostash }));
+    const r = await app.act("Syncing: pulling", (c, at) => api.pull(at!, app.settings.pullRebase, c, { autostash: app.settings.pullAutostash }));
     app.noteFetched(P());
     if (r === undefined) return;
     stashNotice(r);
@@ -337,7 +347,7 @@ export const deleteBranch = (name: string) => deleteBranches([name]);
 
 export async function deleteRemoteBranch(fullName: string) {
   const ok = await dialog.confirm("Delete remote branch?", `${fullName} will be deleted on the server. This can't be undone from here.`, "Delete on remote", true);
-  if (ok) await app.act("Deleting remote branch", (c) => api.deleteRemoteBranch(P(), fullName, c), { success: `Deleted ${fullName}.` });
+  if (ok) await app.act("Deleting remote branch", (c, at) => api.deleteRemoteBranch(at!, fullName, c), { success: `Deleted ${fullName}.` });
 }
 
 export async function setUpstream(branch: string) {
@@ -624,7 +634,7 @@ export function tagMenu(e: MouseEvent, name: string, oid: string) {
     { label: "Browse files", action: () => browseAt(oid, name) },
     { label: "Export as ZIP…", action: () => exportZip(oid, name) },
     { label: `Compare with ${app.headBranch ?? "HEAD"}`, action: () => compareWith(name) },
-    ...remotes.map((r) => ({ label: `Push to ${r.name}`, action: () => app.act("Pushing tag", (c) => api.pushTag(P(), name, r.name, c), { success: `Pushed ${name} to ${r.name}.` }) })),
+    ...remotes.map((r) => ({ label: `Push to ${r.name}`, action: () => app.act("Pushing tag", (c, at) => api.pushTag(at!, name, r.name, c), { success: `Pushed ${name} to ${r.name}.` }) })),
     { separator: true },
     { label: "Delete", danger: true, action: () => app.act("Deleting tag", () => api.deleteTag(P(), name), { success: `Deleted tag ${name}.` }) },
   ], name);
@@ -645,12 +655,12 @@ export async function addRemote() {
   if (r.button !== "confirm") return;
   const name = String(r.values.name).trim();
   await app.act("Adding remote", () => api.addRemote(P(), name, String(r.values.url).trim()), { success: `Added ${name}.` });
-  await app.act("Fetching", (c) => api.fetch(P(), name, true, c));
+  await app.act("Fetching", (c, at) => api.fetch(at!, name, true, c));
 }
 
 export function remoteMenu(e: MouseEvent, name: string) {
   menu.fromEvent(e, [
-    { label: `Fetch ${name}`, action: () => app.act("Fetching", (c) => api.fetch(P(), name, true, c), { success: `Fetched ${name}.` }) },
+    { label: `Fetch ${name}`, action: () => fetchAll(name) },
     { separator: true },
     { label: "Remove remote", danger: true, action: async () => {
       if (await dialog.confirm(`Remove ${name}?`, "Its remote-tracking branches are removed too. Undo restores the remote.", "Remove", true))

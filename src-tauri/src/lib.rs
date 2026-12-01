@@ -26,10 +26,19 @@ where
         .map_err(|e| e.to_string())
 }
 
-fn progress(app: &AppHandle) -> Progress {
+/// Progress of a long Git operation, tagged with the repository it's for:
+/// several repositories can fetch, pull or push at the same time.
+#[derive(Clone, serde::Serialize)]
+struct ProgressEvent {
+    repo: String,
+    text: String,
+}
+
+fn progress(app: &AppHandle, repo: &str) -> Progress {
     let app = app.clone();
-    Some(Arc::new(move |s: String| {
-        let _ = app.emit("git-progress", s);
+    let repo = repo.to_string();
+    Some(Arc::new(move |text: String| {
+        let _ = app.emit("git-progress", ProgressEvent { repo: repo.clone(), text });
     }))
 }
 
@@ -45,7 +54,7 @@ async fn init_repo(path: String) -> R<git::repo::RepoInfo> {
 }
 #[tauri::command]
 async fn clone_repo(app: AppHandle, url: String, dest: String, creds: Option<Creds>) -> R<git::repo::RepoInfo> {
-    let p = progress(&app);
+    let p = progress(&app, &dest);
     blocking(move || git::repo::clone_repo(&url, &dest, creds, p)).await
 }
 #[tauri::command]
@@ -183,7 +192,7 @@ async fn submodules(repo: String) -> R<Vec<git::worktree::SubmoduleInfo>> {
 
 #[tauri::command]
 async fn update_submodules(app: AppHandle, repo: String, paths: Vec<String>, creds: Option<Creds>) -> R<usize> {
-    let p = progress(&app);
+    let p = progress(&app, &repo);
     blocking(move || git::worktree::update_submodules(&repo, &paths, creds, p)).await
 }
 
@@ -575,8 +584,8 @@ async fn interactive_rebase(repo: String, base: Option<String>, steps: Vec<Step>
 // ----------------------------------------------------------------- remotes
 
 #[tauri::command]
-async fn fetch(app: AppHandle, repo: String, remote: Option<String>, prune: bool, creds: Option<Creds>) -> R<()> {
-    let p = progress(&app);
+async fn fetch(app: AppHandle, repo: String, remote: Option<String>, prune: bool, creds: Option<Creds>) -> R<Vec<git::remote::BranchNews>> {
+    let p = progress(&app, &repo);
     blocking(move || git::remote::fetch(&repo, remote.as_deref(), prune, creds, p)).await
 }
 #[tauri::command]
@@ -593,24 +602,24 @@ async fn pull(
     from: Option<String>,
     autostash: Option<bool>,
 ) -> R<git::remote::PullOutcome> {
-    let p = progress(&app);
+    let p = progress(&app, &repo);
     blocking(move || git::remote::pull_from(&repo, from.as_deref(), rebase, autostash.unwrap_or(false), creds, p)).await
 }
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn push(app: AppHandle, repo: String, branch: Option<String>, remote: Option<String>, force: bool, lease: Option<bool>, set_upstream: bool, creds: Option<Creds>) -> R<String> {
-    let p = progress(&app);
+    let p = progress(&app, &repo);
     let lease = lease.unwrap_or(true);
     blocking(move || git::remote::push(&repo, branch.as_deref(), remote.as_deref(), force, lease, set_upstream, creds, p)).await
 }
 #[tauri::command]
 async fn push_tag(app: AppHandle, repo: String, tag: String, remote: String, creds: Option<Creds>) -> R<()> {
-    let p = progress(&app);
+    let p = progress(&app, &repo);
     blocking(move || git::remote::push_tag(&repo, &tag, &remote, creds, p)).await
 }
 #[tauri::command]
 async fn delete_remote_branch(app: AppHandle, repo: String, full_name: String, creds: Option<Creds>) -> R<()> {
-    let p = progress(&app);
+    let p = progress(&app, &repo);
     blocking(move || git::remote::delete_remote_branch(&repo, &full_name, creds, p)).await
 }
 

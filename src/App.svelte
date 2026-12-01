@@ -6,18 +6,11 @@
   import { handleKey } from "./lib/shortcuts.svelte";
   import { dialog, menu } from "./lib/ui.svelte";
   import BranchSwitcher from "./components/BranchSwitcher.svelte";
-  import PullDialog from "./components/PullDialog.svelte";
+  import Lazy, { warmUp } from "./components/Lazy.svelte";
   import QuickActions from "./components/QuickActions.svelte";
-  import BranchesReview from "./components/BranchesReview.svelte";
   import BisectBar from "./components/BisectBar.svelte";
-  import RepoSettings from "./components/RepoSettings.svelte";
-  import BrowseView from "./components/BrowseView.svelte";
-  import CompareView from "./components/CompareView.svelte";
-  import ReflogView from "./components/ReflogView.svelte";
-  import Preferences from "./components/Preferences.svelte";
   import Dialog from "./components/Dialog.svelte";
   import DragGhost from "./components/DragGhost.svelte";
-  import FileHistory from "./components/FileHistory.svelte";
   import History from "./components/History.svelte";
   import Menu from "./components/Menu.svelte";
   import Sidebar from "./components/Sidebar.svelte";
@@ -37,6 +30,8 @@
       await library.ensure().catch(() => {});
       const p = await api.startupPath().catch(() => null);
       await app.restoreTabs(p);
+      // Then, while nothing's happening, load the screens left out of startup.
+      setTimeout(() => ("requestIdleCallback" in window ? requestIdleCallback(() => warmUp()) : warmUp()), 1500);
     })();
   });
 
@@ -146,13 +141,13 @@
           {:else if app.view === "history"}
             <History />
           {:else if app.view === "review"}
-            <BranchesReview />
+            <Lazy name="review" />
           {:else if app.view === "reflog"}
-            <ReflogView />
+            <Lazy name="reflog" />
           {:else if app.view === "compare"}
-            <CompareView />
+            <Lazy name="compare" />
           {:else if app.view === "browse"}
-            <BrowseView />
+            <Lazy name="browse" />
           {:else}
             <StashView />
           {/if}
@@ -161,18 +156,18 @@
       </main>
     </div>
     {#if app.fileHistoryPath}
-      <FileHistory path={app.fileHistoryPath} onclose={() => (app.fileHistoryPath = null)} />
+      <Lazy name="fileHistory" path={app.fileHistoryPath} onclose={() => (app.fileHistoryPath = null)} />
     {/if}
   {:else}
     <div class="home"><RepoManager /></div>
   {/if}
 </div>
 
-{#if app.prefs}<Preferences />{/if}
+{#if app.prefs}<Lazy name="prefs" />{/if}
 {#if app.switcher && app.repo}<BranchSwitcher />{/if}
-{#if app.pullDialog && app.repo}<PullDialog onclose={() => (app.pullDialog = null)} />{/if}
+{#if app.pullDialog && app.repo}<Lazy name="pull" onclose={() => (app.pullDialog = null)} />{/if}
 {#if app.quick}<QuickActions />{/if}
-{#if app.repoSettings && app.repo}<RepoSettings onclose={() => (app.repoSettings = false)} />{/if}
+{#if app.repoSettings && app.repo}<Lazy name="repoSettings" onclose={() => (app.repoSettings = false)} />{/if}
 <Menu />
 <Dialog />
 <Toasts />
@@ -183,7 +178,9 @@
   .home { flex: 1; min-height: 0; }
   .shell {
     display: grid; flex: 1; min-height: 0;
-    grid-template-columns: var(--side-w) 1px 1fr;
+    /* The sidebar gives way in a small window: at most about a fifth of
+       its width, and never under 180px (its minimum when dragged). */
+    grid-template-columns: clamp(180px, min(var(--side-w), 22vw), var(--side-w)) 1px 1fr;
     grid-template-rows: auto 1fr;
     grid-template-areas: "top top top" "side resize main";
   }

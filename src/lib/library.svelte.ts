@@ -9,7 +9,8 @@ import { dialog, toasts } from "./ui.svelte";
 class LibraryState {
   groups = $state<Group[]>([]);
   repos = $state<Bookmark[]>([]);
-  summaries = $state<Record<string, RepoSummary>>({});
+  // Raw: only ever replaced whole, never changed in place, so no need for deep proxies.
+  summaries = $state.raw<Record<string, RepoSummary>>({});
   loading = $state(false);
   /** Path → what a bulk operation is doing to it right now. */
   working = $state<Record<string, string>>({});
@@ -45,9 +46,14 @@ class LibraryState {
     this.loading = true;
     try {
       const sums = await api.summaries(list);
-      const next = { ...this.summaries };
-      for (const s of sums) next[s.path] = s;
-      this.summaries = next;
+      // Only the ones that changed: an unchanged poll then redraws nothing
+      // (the tab bar and the repository list both read these).
+      const fresh = sums.filter((s) => JSON.stringify(s) !== JSON.stringify(this.summaries[s.path]));
+      if (fresh.length) {
+        const next = { ...this.summaries };
+        for (const s of fresh) next[s.path] = s;
+        this.summaries = next;
+      }
     } catch {
       // Summaries are best-effort; the manager just shows less detail.
     } finally {
@@ -199,6 +205,8 @@ class LibraryState {
     if (!list.length) return;
     this.bulk = `Fetching ${list.length} ${list.length === 1 ? "repository" : "repositories"}…`;
     const failed: string[] = [];
+    // Repositories where the fetch brought something in, with how many commits.
+    const news: { name: string; commits: number; branches: number }[] = [];
     let noRemote = 0;
     let done = 0;
     const queue = [...list];
@@ -206,7 +214,8 @@ class LibraryState {
       for (let p = queue.shift(); p; p = queue.shift()) {
         this.working = { ...this.working, [p]: "Fetching" };
         try {
-          await api.fetch(p, null, true);
+          const n = await api.fetch(p, null, true);
+          if (n.length) news.push({ name: this.name(p), commits: n.reduce((t, b) => t + b.commits, 0), branches: n.length });
         } catch (e) {
           // No remotes is not a failure worth reporting in bulk.
           if (String(e).includes("no remotes")) noRemote++;
@@ -226,11 +235,97 @@ class LibraryState {
     const fetched = list.length - failed.length - noRemote;
     const plural = (n: number) => `${n} ${n === 1 ? "repository" : "repositories"}`;
     const skipped = noRemote ? ` ${plural(noRemote)} without a remote ${noRemote === 1 ? "was" : "were"} skipped.` : "";
+    // Like Tower: say where there's something new, on any branch.
+    news.sort((a, b) => b.commits - a.commits);
+    const what = (x: (typeof news)[number]) => (x.commits ? `${x.name} (${x.commits} new commit${x.commits === 1 ? "" : "s"})` : `${x.name} (new branches)`);
+    const fresh = !news.length ? " Nothing new." : ` New in ${news.slice(0, 4).map(what).join(", ")}${news.length > 4 ? `, and ${news.length - 4} more` : ""}.`;
     if (failed.length) {
-      toasts.push("error", `Fetched ${fetched} of ${list.length - noRemote}.${skipped} These failed:\n${failed.slice(0, 6).join("\n")}${failed.length > 6 ? `\n…and ${failed.length - 6} more` : ""}`);
+      toasts.push("error", `Fetched ${fetched} of ${list.length - noRemote}.${fetched ? fresh : ""}${skipped} These failed:\n${failed.slice(0, 6).join("\n")}${failed.length > 6 ? `\n…and ${failed.length - 6} more` : ""}`);
     } else {
-      toasts.push("success", `Fetched ${plural(fetched)}.${skipped}`);
+      toasts.push("success", `Fetched ${plural(fetched)}.${fresh}${skipped}`, undefined, news.length ? 8000 : undefined);
     }
+  }
+
+  /**
+   * Run `work` on each repository, four at a time, showing a spinner on each
+   * and the count in the toolbar. Returns the failures, as "name: why".
+   */
+  private async eachRepo(list: string[], doing: string, work: (path: string) => Promise<void>): Promise<string[]> {
+    this.bulk = `${doing} ${list.length} ${list.length === 1 ? "repository" : "repositories"}…`;
+    const failed: string[] = [];
+    let done = 0;
+    const queue = [...list];
+    const worker = async () => {
+      for (let p = queue.shift(); p; p = queue.shift()) {
+        this.working = { ...this.working, [p]: doing };
+        try {
+          await work(p);
+        } catch (e) {
+          failed.push(`${this.name(p)}: ${String(e).replace(/^AUTH_REQUIRED:/, "sign-in needed — ").replace(/^REJECTED:/, "rejected — ")}`);
+        } finally {
+          const w = { ...this.working };
+          delete w[p];
+          this.working = w;
+          done++;
+          this.bulk = `${doing}… ${done} of ${list.length}`;
+          this.refreshSummaries([p]);
+        }
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: Math.min(4, list.length) }, worker));
+    } finally {
+      this.bulk = null;
+    }
+    return failed;
+  }
+
+  private failures(failed: string[]) {
+    return failed.length ? `\nThese failed:\n${failed.slice(0, 6).join("\n")}${failed.length > 6 ? `\n…and ${failed.length - 6} more` : ""}` : "";
+  }
+
+  /** Which of these can pull or push: on a branch with an upstream, and not busy in a tab. */
+  private tracking(paths: string[], busy: Record<string, string>) {
+    return paths.filter((p) => {
+      const s = this.summaries[p];
+      return s?.ok && !s.detached && !!s.upstream && !busy[p];
+    });
+  }
+
+  /** Pull each repository's current branch from its upstream, several at a time. */
+  async pullAll(paths: string[], opts: { rebase: boolean; autostash: boolean; busy: Record<string, string> }) {
+    const list = this.tracking(paths, opts.busy);
+    if (!list.length) return toasts.push("info", "None of these is on a branch with an upstream to pull from.");
+    const pulled: string[] = [];
+    const stopped: string[] = [];
+    let current = 0;
+    const failed = await this.eachRepo(list, "Pulling", async (p) => {
+      const r = await api.pull(p, opts.rebase, undefined, { autostash: opts.autostash });
+      if (r.result === "conflicts") stopped.push(this.name(p));
+      else if (r.stash === "conflicted") stopped.push(`${this.name(p)} (putting your changes back)`);
+      else if (r.result === "up-to-date") current++;
+      else pulled.push(this.name(p));
+    });
+    const parts = [
+      pulled.length ? `Pulled into ${pulled.length === 1 ? pulled[0] : `${pulled.length} repositories (${pulled.slice(0, 4).join(", ")}${pulled.length > 4 ? ", …" : ""})`}.` : "Nothing new to pull.",
+      current && pulled.length ? `${current} already up to date.` : "",
+      stopped.length ? `Stopped on conflicts in ${stopped.join(", ")}: open ${stopped.length === 1 ? "it" : "them"} to resolve.` : "",
+    ].filter(Boolean);
+    toasts.push(failed.length || stopped.length ? "error" : "success", parts.join(" ") + this.failures(failed));
+  }
+
+  /** Push each repository's current branch to its upstream, where it has commits to push. */
+  async pushAll(paths: string[], opts: { busy: Record<string, string> }) {
+    await this.refreshSummaries(paths);
+    const list = this.tracking(paths, opts.busy).filter((p) => (this.summaries[p]?.ahead ?? 0) > 0);
+    if (!list.length) return toasts.push("info", "Nothing to push: none of these has commits its upstream doesn't.");
+    const pushed: string[] = [];
+    const failed = await this.eachRepo(list, "Pushing", async (p) => {
+      await api.push(p, {});
+      pushed.push(this.name(p));
+    });
+    const ok = pushed.length ? `Pushed ${pushed.length === 1 ? pushed[0] : `${pushed.length} repositories (${pushed.slice(0, 4).join(", ")}${pushed.length > 4 ? ", …" : ""})`}.` : "Nothing was pushed.";
+    toasts.push(failed.length ? "error" : "success", ok + this.failures(failed));
   }
 
   name(path: string) {

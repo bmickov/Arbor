@@ -309,10 +309,10 @@
     <span class="ctx">{hunk.header.replace(/^@@[^@]*@@\s?/, "")}</span>
     {#if virtual}<span class="count">{hunk.lines.length.toLocaleString()} lines</span>{/if}
     {#if mode === "unstaged"}
-      <button class="hbtn" onclick={() => fire("discard", hunkSel(h))} title="Discard this hunk"><Icon name="discard" size={13} /> Discard</button>
-      <button class="hbtn strong" onclick={() => fire("stage", hunkSel(h))}><Icon name="plus" size={13} /> Stage hunk</button>
+      <button class="hbtn" onclick={() => fire("discard", hunkSel(h))} title="Discard this hunk"><Icon name="discard" size={13} /><span class="lbl">Discard</span></button>
+      <button class="hbtn strong" onclick={() => fire("stage", hunkSel(h))} title="Stage this hunk"><Icon name="plus" size={13} /><span class="lbl">Stage hunk</span></button>
     {:else if mode === "staged"}
-      <button class="hbtn strong" onclick={() => fire("unstage", hunkSel(h))}><Icon name="minus" size={13} /> Unstage hunk</button>
+      <button class="hbtn strong" onclick={() => fire("unstage", hunkSel(h))} title="Unstage this hunk"><Icon name="minus" size={13} /><span class="lbl">Unstage hunk</span></button>
     {/if}
   </div>
   {/if}
@@ -442,7 +442,7 @@
 </div>
 
 <style>
-  .wrap { position: relative; height: 100%; }
+  .wrap { position: relative; height: 100%; container: diff / inline-size; }
   .diff { position: relative; height: 100%; overflow: auto; background: var(--surface); font-size: calc(var(--cs) * 12); line-height: 1.6; }
   .hunk-head {
     position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 10px;
@@ -450,12 +450,15 @@
     font-family: var(--font-ui); font-size: calc(var(--fs) * 12); color: var(--ink-3);
   }
   .hunk-head:first-child { border-top: 0; }
-  .range { font-family: var(--font-mono); font-size: calc(var(--cs) * 11); }
+  .range { font-family: var(--font-mono); font-size: calc(var(--cs) * 11); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
   .ctx { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: calc(var(--cs) * 11); color: var(--ink-2); }
   .hbtn {
     display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px;
     border-radius: 5px; font-weight: 600; color: var(--ink-2); border: 1px solid transparent;
+    white-space: nowrap; flex: none;
   }
+  /* A narrow diff keeps the hunk buttons on one line: just their icons. */
+  @container diff (max-width: 440px) { .hbtn .lbl { display: none; } .hbtn { padding: 0 5px; } }
   .hbtn:hover { background: var(--surface); border-color: var(--line); color: var(--ink); }
   .hbtn.strong { color: var(--accent); }
 

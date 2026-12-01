@@ -65,6 +65,8 @@
   .scrim { position: fixed; inset: 0; z-index: 90; }
   .menu {
     position: fixed; z-index: 91; min-width: 220px; max-width: 360px;
+    /* A long menu scrolls instead of running off the window. */
+    max-height: calc(100vh - 12px); overflow-y: auto; overscroll-behavior: contain;
     padding: 5px; border-radius: 8px; background: var(--surface);
     border: 1px solid var(--line); box-shadow: var(--shadow-pop); outline: none;
   }

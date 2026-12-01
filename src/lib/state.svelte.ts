@@ -6,12 +6,13 @@ import { listen } from "@tauri-apps/api/event";
 import { saveWindowState, StateFlags } from "@tauri-apps/plugin-window-state";
 import { SvelteSet } from "svelte/reactivity";
 import {
-  api, type CommitRow, type Creds, type DiffSettings, type Refs, type RepoInfo,
+  api, type BranchNews, type CommitRow, type Creds, type DiffSettings, type Refs, type RepoInfo,
   type LfsInfo, type SigningSettings, type StashEntry, type UndoEntry, type WorkingStatus,
 } from "./api";
 import { library } from "./library.svelte";
+import { newsDetail, newsText } from "./news";
 import { applyTheme, type ThemeId } from "./themes";
-import { dialog, toasts } from "./ui.svelte";
+import { dialog, toasts, type Toast } from "./ui.svelte";
 
 export type View = "changes" | "history" | "stashes" | "review" | "reflog" | "compare" | "browse";
 
@@ -299,8 +300,30 @@ class App {
   /** Recently closed tabs, newest last, for "Reopen closed tab". */
   closedTabs: { path: string; name: string; ui: TabUI | null }[] = [];
 
-  busy = $state<string | null>(null);
-  progress = $state("");
+  /** What each repository is busy with, by path. One operation at a time
+   *  per repository, but several repositories can fetch, pull or push at
+   *  once: start one, switch tabs, start another. */
+  busyIn = $state<Record<string, string>>({});
+  progressIn = $state<Record<string, string>>({});
+  /** The open repository's running operation, if any. */
+  get busy(): string | null {
+    return this.busyIn[this.path] ?? null;
+  }
+  get progress(): string {
+    return this.progressIn[this.path] ?? "";
+  }
+  private setBusy(path: string, label: string | null) {
+    const b = { ...this.busyIn };
+    const p = { ...this.progressIn };
+    if (label) b[path] = label;
+    else delete b[path];
+    delete p[path];
+    this.busyIn = b;
+    this.progressIn = p;
+  }
+  private setProgress(path: string, text: string) {
+    if (this.busyIn[path] && this.progressIn[path] !== text) this.progressIn = { ...this.progressIn, [path]: text };
+  }
   /** Bumped after each refresh so open diffs reload. */
   version = $state(0);
   settings = $state<Settings>(loadSettings());
@@ -323,7 +346,7 @@ class App {
   private queued = false;
 
   constructor() {
-    listen<string>("git-progress", (e) => (this.progress = e.payload)).catch(() => {});
+    listen<{ repo: string; text: string }>("git-progress", (e) => this.setProgress(e.payload.repo, e.payload.text)).catch(() => {});
   }
 
   get diffSettings(): DiffSettings {
@@ -481,8 +504,8 @@ class App {
   closeTab(i: number) {
     const t = this.tabs[i];
     if (!t) return;
-    if (this.busy && i === this.active) {
-      toasts.push("info", `Wait for “${this.busy}” to finish before closing this tab.`);
+    if (this.busyIn[t.path]) {
+      toasts.push("info", `Wait for “${this.busyIn[t.path]}” to finish before closing this tab.`);
       return;
     }
     const wasActive = i === this.active;
@@ -511,8 +534,9 @@ class App {
   /**
    * Background fetch, run every half minute: fetches each open repository
    * whose last fetch is older than the "fetch automatically" interval. It's
-   * silent: no busy state, no sign-in prompts. A repository that fails (it
-   * needs credentials, or is offline) is left alone until Arbor restarts.
+   * silent: no busy state, no sign-in prompts. A repository that needs a
+   * sign-in is left alone until Arbor restarts; one that failed for another
+   * reason (offline, say) is tried again an interval later.
    */
   async autoFetch() {
     const every = this.settings.autoFetchMinutes * 60_000;
@@ -524,18 +548,20 @@ class App {
     this.autoFetching = true;
     try {
       for (const p of due) {
-        if (p === this.path && this.busy) continue;
+        if (this.busyIn[p] || library.working[p]) continue;
         try {
-          const behind = () => (p === this.path ? this.status?.behind : library.summaries[p]?.behind) ?? 0;
-          const before = behind();
-          await api.fetch(p, null, true);
+          const news = await api.fetch(p, null, true);
           this.noteFetched(p);
           if (p === this.path) await this.refresh();
           else await library.refreshSummaries([p]);
-          const after = behind();
-          if (after > before) this.announce(p, after - before);
-        } catch {
-          this.autoFetchOff.add(p);
+          if (news.length) this.announce(p, news);
+        } catch (e) {
+          // Needs a password or has nothing to fetch from: leave it until
+          // Arbor restarts. Anything else (offline for a moment, a server
+          // hiccup, just woken from sleep): try again next interval.
+          const err = String(e);
+          if (err.startsWith("AUTH_REQUIRED") || err.includes("no remotes")) this.autoFetchOff.add(p);
+          else this.noteFetched(p);
         }
       }
     } finally {
@@ -563,10 +589,12 @@ class App {
 
   /** Save the session and window size, then exit. Asks first if an operation is still running. */
   async quit() {
-    if (this.busy) {
+    const running = Object.entries(this.busyIn);
+    if (running.length) {
+      const what = running.map(([p, label]) => (running.length > 1 || p !== this.path ? `${library.name(p)}: “${label}”` : `“${label}”`));
       const ok = await dialog.confirm(
         "Quit while Arbor is busy?",
-        `“${this.busy}” hasn't finished yet. Quitting now may stop it halfway.`,
+        `${what.join(", ")} ${running.length === 1 ? "hasn't" : "haven't"} finished yet. Quitting now may stop ${running.length === 1 ? "it" : "them"} halfway.`,
         "Quit anyway",
         true,
       );
@@ -829,19 +857,23 @@ class App {
    * Run a repository operation. `fn` receives credentials when the remote
    * asked for them on an earlier attempt.
    */
-  async run<T>(label: string, fn: (creds?: Creds) => Promise<T>, opts: { success?: string | ((r: T) => string | null); quiet?: boolean } = {}): Promise<T | undefined> {
+  async run<T>(label: string, fn: (creds?: Creds, path?: string) => Promise<T>, opts: { success?: string | ((r: T) => string | null); quiet?: boolean } = {}): Promise<T | undefined> {
     if (!this.repo) return;
     const path = this.path;
-    this.busy = label;
-    this.progress = "";
+    const already = this.busyIn[path] ?? library.working[path];
+    if (already) {
+      toasts.push("info", `Wait for “${already}” to finish first.`);
+      return;
+    }
+    this.setBusy(path, label);
     let creds: Creds | undefined;
     let stashed = false;
     try {
       for (let attempt = 0; ; attempt++) {
         try {
-          const r = await fn(creds);
+          const r = await fn(creds, path);
           const msg = typeof opts.success === "function" ? opts.success(r) : opts.success;
-          if (msg) toasts.push("success", msg);
+          if (msg) toasts.push("success", this.where(path, msg));
           return r;
         } catch (e) {
           const err = String(e);
@@ -866,7 +898,7 @@ class App {
         }
       }
     } catch (e) {
-      if (!opts.quiet) showError(String(e));
+      if (!opts.quiet) showError(this.where(path, String(e)));
       throw e;
     } finally {
       if (stashed) {
@@ -881,12 +913,11 @@ class App {
       // in place. Asked every time, since a checkout can bring LFS in (the
       // backend only reads .gitattributes when the repository doesn't use it).
       if (!/^fetch/i.test(label)) {
-        this.progress = "LFS files";
+        this.setProgress(path, "LFS files");
         await api.lfsCheckout(path).catch(() => {});
         if (this.path === path) await this.loadLfs();
       }
-      this.busy = null;
-      this.progress = "";
+      this.setBusy(path, null);
       this.workdirMayHaveChanged = true;
       library.refreshSummaries([path]);
       if (this.path === path) await this.refresh();
@@ -894,7 +925,7 @@ class App {
   }
 
   /** Like run, but swallows the rethrown error (the toast already showed it). */
-  async act<T>(label: string, fn: (creds?: Creds) => Promise<T>, opts: { success?: string | ((r: T) => string | null) } = {}) {
+  async act<T>(label: string, fn: (creds?: Creds, path?: string) => Promise<T>, opts: { success?: string | ((r: T) => string | null) } = {}) {
     try {
       return await this.run(label, fn, opts);
     } catch {
@@ -902,15 +933,36 @@ class App {
     }
   }
 
-  /** New commits arrived for a repository's branch: a desktop notification when Arbor isn't in front, a toast when it is. */
-  private async announce(path: string, n: number) {
+  /** A message about another repository than the one on screen says which. */
+  private where(path: string, msg: string) {
+    if (path === this.path) return msg;
+    const name = library.repos.find((r) => r.path === path)?.name ?? path.split(/[\\/]/).pop();
+    return `${name}: ${msg}`;
+  }
+
+  /** What to offer with news of a fetch: Pull when the checked-out branch's
+   *  upstream moved, otherwise a look at the new commits. */
+  newsAction(path: string, news: BranchNews[]): Toast["action"] {
+    if (path !== this.path) return { label: "Open", run: () => this.open(path) };
+    const upstream = this.status?.upstream;
+    if (upstream && news.some((b) => b.name === upstream && b.commits)) return { label: "Pull", run: () => import("./actions").then((a) => a.pull()) };
+    return {
+      label: "Show",
+      run: async () => {
+        this.view = "history";
+        await this.setScope(news.length === 1 ? news[0].name : "all");
+      },
+    };
+  }
+
+  /** Background fetch news, like Tower's: new commits on any branch, in any open repository. */
+  private async announce(path: string, news: BranchNews[]) {
     if (!this.settings.notify) return;
     const name = library.repos.find((r) => r.path === path)?.name ?? path.split(/[\\/]/).pop();
-    const branch = path === this.path ? this.status?.branch : library.summaries[path]?.branch;
-    const title = `${n} new commit${n === 1 ? "" : "s"} on ${branch ?? "your branch"}`;
-    const body = `${name}: pull to get ${n === 1 ? "it" : "them"}.`;
+    const title = newsText(news) ?? "";
+    const body = `${name}: ${newsDetail(news)}`;
     if (document.hasFocus()) {
-      toasts.push("info", `${name}: ${title}.`, path === this.path ? { label: "Pull", run: () => import("./actions").then((a) => a.pull()) } : undefined);
+      toasts.push("info", this.where(path, `${title}.`), this.newsAction(path, news), 9000);
       return;
     }
     try {

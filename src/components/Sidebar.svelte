@@ -8,6 +8,9 @@
   import { SvelteSet } from "svelte/reactivity";
 
   let filter = $state("");
+  // Long lists (hundreds of remote branches or tags) render a page at a time.
+  const LIMIT = 150;
+  let pageSize = $state<Record<string, number>>({});
 
   // Several local branches can be picked with Ctrl+click / Shift+click and
   // deleted together. A plain click still just shows the branch's history.
@@ -209,6 +212,13 @@
   }
 </script>
 
+{#snippet more(key: string, total: number)}
+  {@const n = pageSize[key] ?? LIMIT}
+  {#if total > n}
+    <li><button class="item more" onclick={() => (pageSize[key] = n + 500)}>{total - n > 500 ? `Show 500 more (${total - n} left)` : `Show ${total - n} more`}</button></li>
+  {/if}
+{/snippet}
+
 <nav class="side">
   <div class="views">
     <button class="nav" class:on={app.view === "changes"} onclick={() => go("changes")}
@@ -342,8 +352,9 @@
                 <span class="name">{r.name}</span>
               </button>
               {#if isOpen}
+                {@const list = r.branches.filter((b) => match(b.fullName))}
                 <ul class="nested">
-                  {#each r.branches.filter((b) => match(b.fullName)) as rb (rb.fullName)}
+                  {#each list.slice(0, pageSize[r.name] ?? LIMIT) as rb (rb.fullName)}
                     <li>
                       <button class="item"
                         onclick={() => act.showHistory(rb.fullName)}
@@ -355,6 +366,7 @@
                       </button>
                     </li>
                   {/each}
+                  {@render more(r.name, list.length)}
                 </ul>
               {/if}
             </li>
@@ -373,8 +385,9 @@
         </button>
       </header>
       {#if open.tags}
+        {@const list = (refs?.tags ?? []).filter((t) => match(t.name))}
         <ul>
-          {#each (refs?.tags ?? []).filter((t) => match(t.name)) as t (t.name)}
+          {#each list.slice(0, pageSize[" tags"] ?? LIMIT) as t (t.name)}
             <li>
               <button class="item" title={t.message ?? t.name} onclick={() => act.selectCommit(t.oid)} oncontextmenu={(e) => act.tagMenu(e, t.name, t.oid)}>
                 <Icon name="tag" size={13} />
@@ -384,6 +397,7 @@
           {:else}
             <li class="none faint">No tags</li>
           {/each}
+          {@render more(" tags", list.length)}
         </ul>
       {/if}
     </section>
@@ -532,6 +546,8 @@
   .item.head .name { font-weight: 700; }
   .item.picked, .item.picked:hover { background: var(--sel-strong); }
   .item.shown { background: var(--sel); }
+  .item.more { color: var(--ink-3); padding-left: 30px; }
+  .item.more:hover { color: var(--ink); }
   .pickbar {
     position: sticky; bottom: 0; display: flex; align-items: center; gap: 6px; margin: 4px 0 0; padding: 5px 6px 5px 10px;
     border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-pop);

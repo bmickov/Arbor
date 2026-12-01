@@ -136,6 +136,8 @@
             { label: "Open in background tab", disabled: missing, action: () => openRepo(path, true) },
           ]),
       { label: many ? `Fetch ${paths.length} repositories` : "Fetch", disabled: missing, action: () => library.fetchAll(paths) },
+      { label: many ? `Pull ${paths.length} repositories` : "Pull", disabled: missing || !!library.bulk, action: () => library.pullAll(paths, { rebase: app.settings.pullRebase, autostash: app.settings.pullAutostash, busy: app.busyIn }) },
+      { label: many ? `Push ${paths.length} repositories` : "Push", disabled: missing || !!library.bulk, action: () => library.pushAll(paths, { busy: app.busyIn }) },
       { separator: true },
       ...(many ? [] : [
         { label: "Show in file manager", disabled: missing, action: () => api.openExternal(path) },
@@ -156,6 +158,8 @@
     menu.fromEvent(e, [
       { label: "Open all in tabs", disabled: !paths.length, action: () => paths.forEach((p, i) => openRepo(p, i > 0)) },
       { label: "Fetch all in group", disabled: !paths.length, action: () => library.fetchAll(paths) },
+      { label: "Pull all in group", disabled: !paths.length || !!library.bulk, action: () => library.pullAll(paths, { rebase: app.settings.pullRebase, autostash: app.settings.pullAutostash, busy: app.busyIn }) },
+      { label: "Push all in group", disabled: !paths.length || !!library.bulk, action: () => library.pushAll(paths, { busy: app.busyIn }) },
       { separator: true },
       { label: "Rename group…", action: () => library.renameGroup(id) },
       { label: "Delete group…", danger: true, action: () => library.deleteGroup(id) },
@@ -513,8 +517,8 @@
                       return { payload: { kind: "repos", paths }, label: paths.length > 1 ? `${paths.length} repositories` : r.name };
                     }}>
                     <span class="state">
-                      {#if library.working[r.path]}
-                        <span class="spinner" title={library.working[r.path]}></span>
+                      {#if library.working[r.path] || app.busyIn[r.path]}
+                        <span class="spinner" title={library.working[r.path] ?? app.busyIn[r.path]}></span>
                       {:else if missing}
                         <span class="gone" title={s?.error ?? ""}><Icon name="x" size={12} /></span>
                       {:else if s?.conflicts}

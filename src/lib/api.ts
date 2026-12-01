@@ -205,6 +205,17 @@ export interface ConflictFile {
 }
 export interface MergeOutcome { result: "up-to-date" | "fast-forward" | "merged" | "conflicts"; conflicts: string[] }
 export interface RebaseOutcome { result: "up-to-date" | "fast-forward" | "rebased" | "unchanged" | "conflicts"; head: string; conflicts: string[] }
+/** A remote branch a fetch moved or brought in. */
+export interface BranchNews {
+  /** "origin/feature" */
+  name: string;
+  /** New commits on it (for a new branch: the ones on no other branch). */
+  commits: number;
+  created: boolean;
+  /** Force-pushed: some of its old commits are gone from it. */
+  forced: boolean;
+}
+
 export interface PullOutcome {
   /** up-to-date | fast-forward | merged | rebased | conflicts */
   result: string;
@@ -352,7 +363,8 @@ export const api = {
   fileContent: (repo: string, rev: string, path: string) => call<FileContent>("file_content", { repo, rev, path }),
   exportZip: (repo: string, rev: string, dest: string, folder: string) => call<number>("export_zip", { repo, rev, dest, folder }),
   trackedFiles: (repo: string) => call<string[]>("tracked_files", { repo }),
-  fetch: (repo: string, remote: string | null, prune: boolean, creds?: Creds) => call<void>("fetch", { repo, remote, prune, creds }),
+  /** Fetch, and say what's new on every remote branch. */
+  fetch: (repo: string, remote: string | null, prune: boolean, creds?: Creds) => call<BranchNews[]>("fetch", { repo, remote, prune, creds }),
   /** Pull into the current branch: its upstream, or `from` (a remote branch, "origin/feature"). `autostash` puts uncommitted changes aside and back. */
   pull: (repo: string, rebase: boolean, creds?: Creds, opts: { from?: string; autostash?: boolean } = {}) =>
     call<PullOutcome>("pull", { repo, rebase, creds, from: opts.from ?? null, autostash: opts.autostash ?? false }),

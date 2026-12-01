@@ -2695,3 +2695,38 @@ fn pull_prunes_branches_deleted_on_the_remote() {
     assert!(topic.upstream_gone, "topic should be marked gone after the pull");
     assert!(!refs.remotes.iter().flat_map(|r| &r.branches).any(|x| x.full_name == "origin/topic"));
 }
+
+#[test]
+fn fetch_reports_new_commits_on_every_branch() {
+    let (a, _bare, _dest, b) = origin_and_clone();
+    let fetch = |b: &str| git::remote::fetch(b, None, true, None, None).unwrap();
+    assert!(fetch(&b).is_empty(), "nothing new right after cloning");
+
+    // Two commits on main, a new branch with one commit of its own, all while b sits on main.
+    a.write("m1.txt", "1\n");
+    a.commit_all("m1");
+    a.write("m2.txt", "2\n");
+    a.commit_all("m2");
+    git_in(&a.path, &["push", "-q", "origin", "main"]);
+    a.git(&["checkout", "-qb", "feature"]);
+    a.write("f.txt", "f\n");
+    a.commit_all("f");
+    git_in(&a.path, &["push", "-q", "origin", "feature"]);
+    let news = fetch(&b);
+    let by = |n: &str| news.iter().find(|x| x.name == n).cloned().unwrap();
+    assert_eq!(news.len(), 2, "{news:?}");
+    assert_eq!((by("origin/main").commits, by("origin/main").created, by("origin/main").forced), (2, false, false));
+    assert_eq!((by("origin/feature").commits, by("origin/feature").created), (1, true));
+    assert_eq!(news[0].name, "origin/main", "most commits first");
+
+    // A force push that drops a commit and adds one: reported as forced, with its new commit.
+    a.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    a.write("h.txt", "h\n");
+    a.commit_all("h");
+    git_in(&a.path, &["push", "-q", "-f", "origin", "feature"]);
+    let news = fetch(&b);
+    assert_eq!(news.len(), 1);
+    assert!(news[0].forced && news[0].commits == 1 && !news[0].created, "{news:?}");
+    // And nothing again: the next fetch is quiet.
+    assert!(fetch(&b).is_empty());
+}
