@@ -179,8 +179,8 @@
       ? (app.selectedFile.area === "staged" ? st?.staged : app.selectedFile.area === "unstaged" ? st?.unstaged : st?.conflicted)?.find((f) => f.path === app.selectedFile!.path)
       : undefined,
   );
-  const merging = $derived(st?.state === "merge" || st?.state === "cherrypick" || st?.state === "revert");
-  const stateLabel = $derived(st?.state === "merge" ? "Merge" : st?.state === "cherrypick" ? "Cherry-pick" : st?.state === "revert" ? "Revert" : st?.state === "rebase" ? "Rebase" : "");
+  const merging = $derived(st?.state === "merge" || st?.state === "squash" || st?.state === "cherrypick" || st?.state === "revert");
+  const stateLabel = $derived(st?.state === "merge" ? "Merge" : st?.state === "squash" ? "Squash merge" : st?.state === "cherrypick" ? "Cherry-pick" : st?.state === "revert" ? "Revert" : st?.state === "rebase" ? "Rebase" : "");
 
   async function abortMerge() {
     await app.act("Aborting", () => api.abortMerge(app.path), { success: `${stateLabel} aborted.` });
@@ -207,10 +207,10 @@
             <span>It was started outside Arbor. Finish it with <span class="mono">git rebase --continue</span> or <span class="mono">--abort</span>.</span>
           {:else}
             <b>{stateLabel} in progress</b>
-            <span>{st.conflicted.length ? `Resolve ${st.conflicted.length} conflicted file${st.conflicted.length === 1 ? "" : "s"}, then commit.` : "All conflicts are resolved. Commit to finish."}</span>
+            <span>{st.conflicted.length ? `Resolve ${st.conflicted.length} conflicted file${st.conflicted.length === 1 ? "" : "s"}, then commit.` : st.state === "squash" ? "The branch's changes are staged as one. Commit to finish." : "All conflicts are resolved. Commit to finish."}</span>
           {/if}
         </div>
-        {#if merging}<button class="btn small" onclick={abortMerge}>Abort</button>{/if}
+        {#if merging}<button class="btn small" onclick={abortMerge} title={st.state === "squash" ? "Unstage the squashed changes and put everything back" : null}>Abort</button>{/if}
       </div>
     {/if}
 

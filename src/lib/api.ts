@@ -36,7 +36,7 @@ export interface WorkingStatus {
   staged: FileEntry[];
   unstaged: FileEntry[];
   conflicted: FileEntry[];
-  state: "clean" | "merge" | "rebase" | "cherrypick" | "revert" | "other";
+  state: "clean" | "merge" | "squash" | "rebase" | "cherrypick" | "revert" | "other";
   branch: string | null;
   head: string | null;
   headSummary: string | null;
@@ -203,7 +203,7 @@ export interface ConflictFile {
   oursLabel: string; theirsLabel: string;
   operation: "merge" | "cherry-pick" | "revert" | "rebase" | "stash";
 }
-export interface MergeOutcome { result: "up-to-date" | "fast-forward" | "merged" | "conflicts"; conflicts: string[] }
+export interface MergeOutcome { result: "up-to-date" | "fast-forward" | "merged" | "squashed" | "conflicts"; conflicts: string[] }
 export interface RebaseOutcome { result: "up-to-date" | "fast-forward" | "rebased" | "unchanged" | "conflicts"; head: string; conflicts: string[] }
 /** A remote branch a fetch moved or brought in. */
 export interface BranchNews {
@@ -329,6 +329,7 @@ export const api = {
   merge: (repo: string, source: string, noFf = false) => call<MergeOutcome>("merge", { repo, source, noFf }),
   mergeInto: (repo: string, source: string, target: string, noFf = false) =>
     call<MergeOutcome>("merge_into", { repo, source, target, noFf }),
+  squashMerge: (repo: string, source: string, target: string) => call<MergeOutcome>("squash_merge", { repo, source, target }),
   abortMerge: (repo: string) => call<void>("abort_merge", { repo }),
   rebase: (repo: string, onto: string) => call<RebaseOutcome>("rebase", { repo, onto }),
   rebaseContinue: (repo: string) => call<RebaseOutcome>("rebase_continue", { repo }),

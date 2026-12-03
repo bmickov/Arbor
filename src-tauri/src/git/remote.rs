@@ -5,7 +5,9 @@ use super::{advance_head, err, head_branch, open, tracked_clean, Error, Result};
 use git2::{AutotagOption, BranchType, CertificateCheckStatus, Config, Cred, CredentialType, FetchOptions, FetchPrune, PushOptions, RemoteCallbacks, Repository};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct Creds {
@@ -33,7 +35,36 @@ pub fn map_auth(e: git2::Error) -> Error {
             e.message()
         ));
     }
-    e.into()
+    match network_problem(e.message()) {
+        Some(plain) => Error::Msg(format!("{plain}\n\n{}", e.message())),
+        None => e.into(),
+    }
+}
+
+/// Plain words for the network failures libgit2 reports in its own terms,
+/// with what to check. The original message follows, for the details.
+pub fn network_problem(msg: &str) -> Option<String> {
+    let m = msg.to_lowercase();
+    if let Some(rest) = msg.find("resolve address for ").map(|i| &msg[i + 20..]) {
+        let host = rest.split([':', ' ']).next().unwrap_or("").trim();
+        return Some(format!("Couldn't find the server {host}. Check your internet connection, or the remote's URL."));
+    }
+    if m.contains("could not resolve host") || m.contains("name or service not known") || m.contains("nodename nor servname") {
+        return Some("Couldn't find the server. Check your internet connection, or the remote's URL.".into());
+    }
+    if m.contains("connection refused") || m.contains("failed to connect") || m.contains("network is unreachable") || m.contains("no route to host") {
+        return Some("Couldn't connect to the server. Check your internet connection (and VPN, if it needs one).".into());
+    }
+    if m.contains("timed out") {
+        return Some("The server took too long to answer. Check your connection and try again.".into());
+    }
+    if m.contains("status code: 404") || m.contains("repository not found") || (m.contains("not found") && m.contains("http")) {
+        return Some("The server has no repository at that URL. Check the remote's URL, and that you have access to it.".into());
+    }
+    if m.contains("status code: 5") {
+        return Some("The server had a problem. Try again in a while.".into());
+    }
+    None
 }
 
 pub fn callbacks(config: Config, creds: Option<Creds>, progress: Progress) -> RemoteCallbacks<'static> {
@@ -142,8 +173,61 @@ fn fetch_one(repo: &Repository, name: &str, prune: bool, creds: Option<Creds>, p
         fo.prune(FetchPrune::On);
     }
     let specs: [&str; 0] = [];
-    remote.fetch(&specs, Some(&mut fo), None).map_err(map_auth)?;
-    Ok(())
+    // Another Git program updating the same refs (an editor's auto-fetch, a
+    // terminal) holds their lock files for a moment: wait and try again rather
+    // than fail. A dropped connection gets one more try too.
+    let mut net_retried = false;
+    for attempt in 0.. {
+        match remote.fetch(&specs, Some(&mut fo), None) {
+            Ok(()) => return Ok(()),
+            Err(e) if is_lock_error(&e) && attempt < 4 => std::thread::sleep(Duration::from_millis(200 << attempt)),
+            Err(e) if is_lock_error(&e) => return Err(lock_error(repo, &e)),
+            Err(e) if is_transient(&e) && !net_retried => {
+                net_retried = true;
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            Err(e) => return Err(map_auth(e)),
+        }
+    }
+    unreachable!()
+}
+
+/// One remote operation at a time per repository: Fetch all, the background
+/// fetch, a pull and a push of the same repository wait for each other
+/// instead of colliding on Git's lock files. Keyed by the shared .git folder,
+/// so a repository's worktrees take turns too.
+fn repo_lock(repo: &Repository) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let dir = repo.commondir();
+    let key = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    LOCKS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_default().clone()
+}
+
+/// Hold `lock` (from repo_lock) for as long as the returned guard lives.
+fn hold(lock: &Mutex<()>) -> std::sync::MutexGuard<'_, ()> {
+    lock.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn is_lock_error(e: &git2::Error) -> bool {
+    e.code() == git2::ErrorCode::Locked || e.message().contains("Failed to lock file") || e.message().contains(".lock' for writing")
+}
+
+fn is_transient(e: &git2::Error) -> bool {
+    matches!(e.class(), git2::ErrorClass::Net | git2::ErrorClass::Os | git2::ErrorClass::Ssl)
+        || ["timed out", "connection reset", "early EOF", "unexpected disconnect", "broken pipe"].iter().any(|m| e.message().to_lowercase().contains(m))
+}
+
+/// Still locked after waiting: most likely a Git program that crashed left
+/// its lock file behind. Say which file, and what to do.
+fn lock_error(repo: &Repository, e: &git2::Error) -> Error {
+    let file = e.message().split('\'').nth(1).map(str::to_string);
+    let name = repo.workdir().and_then(|w| w.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "this repository".into());
+    Error::Msg(match file {
+        Some(f) => format!(
+            "Another Git program is updating {name} (an editor's auto-fetch, perhaps), so it couldn't be fetched. Try again in a moment.\n\nIf this keeps happening, a Git program that crashed left a lock file behind: close other Git programs and delete {f}"
+        ),
+        None => format!("Another Git program is updating {name}, so it couldn't be fetched. Try again in a moment.\n\n{}", e.message()),
+    })
 }
 
 /// A remote branch a fetch moved or brought in, as Tower reports them.
@@ -234,6 +318,8 @@ pub fn fetch(repo_path: &str, remote: Option<&str>, prune: bool, creds: Option<C
     if names.is_empty() {
         return err("This repository has no remotes.");
     }
+    let lock = repo_lock(&repo);
+    let _turn = hold(&lock);
     let before = remote_tips(&repo);
     for n in names {
         fetch_one(&repo, &n, prune, creds.clone(), progress.clone())?;
@@ -289,6 +375,8 @@ pub fn pull_from(repo_path: &str, from: Option<&str>, rebase: bool, autostash: b
         return err("Finish or abort the operation in progress first.");
     }
     super::rebase::require_not_paused(&repo)?;
+    let lock = repo_lock(&repo);
+    let _turn = hold(&lock);
     let source = match from {
         Some(f) => {
             let (remote, name) = split_remote_branch(&repo, f)
@@ -530,6 +618,8 @@ pub fn push(
     };
     (|| {
         let repo = open(repo_path)?;
+        let lock = repo_lock(&repo);
+        let _turn = hold(&lock);
         let branch = match branch {
             Some(b) => b.to_string(),
             None => head_branch(&repo).ok_or_else(|| Error::Msg("Check out a branch before pushing.".into()))?,
@@ -596,4 +686,18 @@ pub fn delete_remote_branch(repo_path: &str, full_name: &str, creds: Option<Cred
         let _ = r.delete();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::network_problem;
+    #[test]
+    fn network_errors_in_plain_words() {
+        let dns = network_problem("Failed to resolve address for example.invalid: Name or service not known").unwrap();
+        assert!(dns.starts_with("Couldn't find the server example.invalid."), "{dns}");
+        assert!(network_problem("failed to connect to github.com: Connection refused").unwrap().starts_with("Couldn't connect"));
+        assert!(network_problem("unexpected http status code: 404").unwrap().contains("no repository at that URL"));
+        assert!(network_problem("operation timed out").unwrap().contains("too long"));
+        assert_eq!(network_problem("reference 'refs/heads/x' not found"), None);
+    }
 }

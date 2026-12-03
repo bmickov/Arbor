@@ -185,7 +185,12 @@ Click a group to expand it.
 - "Find repositories in a folder" scans something like `~/code` and adds
   everything inside it in one go, optionally as a group
 - Fetch all repositories (or one group) at once; right-click selected
-  repositories or a group to pull or push them all too, four at a time
+  repositories or a group to pull or push them all too, four at a time.
+  A repository where that failed gets a warning sign until it works again
+  (hover for why), and **Details** on the message lists every failure in
+  full. Network trouble is said plainly ("Couldn't find the server…"), and a
+  repository something else is fetching at the same moment (the background
+  fetch, an editor) waits its turn instead of failing on git's lock files
 - **Work in several repositories at once**: start a push in one tab, switch
   to another and fetch or pull there while it runs. Each tab shows a spinner
   while its repository is busy, and messages from a background tab say
@@ -326,7 +331,16 @@ Click a group to expand it.
 - Select several branches with Ctrl+click or Shift+click and delete them at
   once. One confirmation lists them, flags any with unmerged commits (with a
   "Delete only merged" choice), and one Undo brings them all back
-- **Drag a branch onto another branch** to merge or rebase
+- **Branch folders**, as in Tower: branches named with slashes
+  (`feature/login`, `feature/signup`) are grouped in folders in the sidebar,
+  local and remote. Folders remember whether they're open; right-click one to
+  expand or collapse them all, or to select its branches (to delete them, say).
+  Filtering shows the plain list
+- **Squash merge**: "Squash merge into …" on a branch (or when you drop one
+  on another, or in Compare) stages all of its changes as one change, with a
+  message listing its commits, for you to commit. Abort or Undo puts things back
+- "Copy name" on branches, remote branches and tags
+- **Drag a branch onto another branch** to merge, squash merge or rebase
 - **Drag a branch onto a remote** to push it there
 - Drag a commit onto the current branch to cherry-pick it
 - **Conflict prediction**: merging or rebasing a branch that would conflict

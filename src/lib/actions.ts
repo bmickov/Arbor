@@ -7,6 +7,7 @@ import type { Payload } from "./drag.svelte";
 import { relTime } from "./format";
 import { branchUrl, commitUrl, fileUrl, hostOf, newPullRequestUrl, pullRequestsUrl, type Host } from "./hosting";
 import { newsText } from "./news";
+import { library } from "./library.svelte";
 import { keyText } from "./platform";
 import { app } from "./state.svelte";
 import { dialog, menu, toasts, type MenuItem } from "./ui.svelte";
@@ -19,6 +20,7 @@ function mergeMessage(m: MergeOutcome | undefined, source: string): string | nul
     case "up-to-date": return `Already up to date with ${source}.`;
     case "fast-forward": return `Fast-forwarded to ${source}.`;
     case "merged": return `Merged ${source}.`;
+    case "squashed": return null;
     case "conflicts": return null;
   }
 }
@@ -70,6 +72,7 @@ export async function fetchAll(remote: string | null = null) {
   try {
     const news = await app.run("Fetching", (c, at) => api.fetch(at!, remote, true, c));
     app.noteFetched(path);
+    library.clearFailure(path);
     if (news) fetchNews(path, news, remote);
   } catch {
     // run() already showed the error.
@@ -390,6 +393,19 @@ export async function mergeInto(source: string, target: string) {
   afterMerge(m);
 }
 
+/** Squash merge: the branch's changes staged as one, to commit (as in Tower). */
+export async function squashInto(source: string, target: string) {
+  if (!(await warnConflicts(source, target, "merge"))) return;
+  const m = await app.act(`Squashing ${source}`, () => api.squashMerge(P(), source, target), {
+    success: (m) => (m.result === "up-to-date" ? `${target} already has everything in ${source}.` : null),
+  });
+  if (m?.result === "squashed") {
+    app.view = "changes";
+    toasts.push("success", `${source}'s changes are staged as one. Check the message, then commit.`);
+  }
+  afterMerge(m, "squash merge");
+}
+
 export async function rebaseOnto(branch: string, onto: string) {
   const here = app.headBranch;
   if (!(await warnConflicts(onto, branch, "rebase"))) return;
@@ -427,6 +443,7 @@ export function branchMenu(e: MouseEvent, name: string) {
     { separator: true },
     ...(current || !head ? [] : [
       { label: `Merge ${name} into ${head}`, action: () => mergeInto(name, head) },
+      { label: `Squash merge ${name} into ${head}`, action: () => squashInto(name, head) },
       { label: `Rebase ${head} onto ${name}`, action: () => rebaseOnto(head, name) },
       { separator: true },
     ] as MenuItem[]),
@@ -443,6 +460,7 @@ export function branchMenu(e: MouseEvent, name: string) {
     ...stackItems(name),
     { label: "Rename…", action: () => renameBranch(name) },
     { label: "Show history", action: () => showHistory(name) },
+    { label: "Copy name", action: () => copyText(name, "branch name") },
     ...(current ? [] : [{ label: `Compare with ${head ?? "HEAD"}`, action: () => compareWith(name) }]),
     { label: "Browse files", action: () => browseAt(name, name) },
     { label: "Export as ZIP…", action: () => exportZip(name, name) },
@@ -464,9 +482,11 @@ export function remoteBranchMenu(e: MouseEvent, fullName: string) {
     ...pullItems(fullName, head),
     { separator: true },
     { label: `Merge into ${head}`, hint: "without fetching", disabled: !head, action: () => mergeInto(fullName, head!) },
+    { label: `Squash merge into ${head}`, hint: "without fetching", disabled: !head, action: () => squashInto(fullName, head!) },
     { label: `Rebase ${head} onto it`, hint: "without fetching", disabled: !head, action: () => rebaseOnto(head!, fullName) },
     { separator: true },
     { label: "Show history", action: () => showHistory(fullName) },
+    { label: "Copy name", action: () => copyText(fullName, "branch name") },
     { label: `Compare with ${head ?? "HEAD"}`, action: () => compareWith(fullName) },
     { label: "Browse files", action: () => browseAt(fullName, fullName) },
     ...branchHostItems(fullName),
@@ -626,6 +646,13 @@ export async function newTag(target: string, label: string) {
   await app.act("Creating tag", () => api.createTag(P(), name, target, msg), { success: `Created tag ${name}.` });
 }
 
+function copyText(text: string, what: string) {
+  navigator.clipboard.writeText(text).then(
+    () => toasts.push("info", `Copied ${what} “${text}”.`),
+    () => toasts.push("error", `Couldn't copy the ${what}.`),
+  );
+}
+
 export function tagMenu(e: MouseEvent, name: string, oid: string) {
   const remotes = app.refs?.remotes ?? [];
   menu.fromEvent(e, [
@@ -633,6 +660,7 @@ export function tagMenu(e: MouseEvent, name: string, oid: string) {
     { label: "Check out", action: () => app.act("Checking out", () => api.checkoutCommit(P(), oid)) },
     { label: "Browse files", action: () => browseAt(oid, name) },
     { label: "Export as ZIP…", action: () => exportZip(oid, name) },
+    { label: "Copy name", action: () => copyText(name, "tag name") },
     { label: `Compare with ${app.headBranch ?? "HEAD"}`, action: () => compareWith(name) },
     ...remotes.map((r) => ({ label: `Push to ${r.name}`, action: () => app.act("Pushing tag", (c, at) => api.pushTag(at!, name, r.name, c), { success: `Pushed ${name} to ${r.name}.` }) })),
     { separator: true },
@@ -1111,6 +1139,7 @@ export function dropOnBranch(p: Payload, target: string, e: PointerEvent) {
     // A remote branch dropped on the checked-out one: pull it (fetching first), as in Tower.
     ...(p.kind === "remote-branch" && target === head ? [...pullItems(src, head), { separator: true }] : []),
     { label: `Merge ${src} into ${target}`, action: () => mergeInto(src, target) },
+    { label: `Squash merge ${src} into ${target}`, disabled: target.includes("/") && !app.refs?.local.some((b) => b.name === target), action: () => squashInto(src, target) },
     { label: `Rebase ${target} onto ${src}`, disabled: target.includes("/") && !app.refs?.local.some((b) => b.name === target), action: () => rebaseOnto(target, src) },
   ], `${src} → ${target}`);
 }

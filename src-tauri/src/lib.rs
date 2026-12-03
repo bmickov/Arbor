@@ -415,6 +415,10 @@ async fn merge(repo: String, source: String, no_ff: bool) -> R<git::merge::Merge
     blocking(move || git::merge::merge(&repo, &source, no_ff)).await
 }
 #[tauri::command]
+async fn squash_merge(repo: String, source: String, target: String) -> R<git::merge::MergeOutcome> {
+    blocking(move || git::merge::squash_into(&repo, &source, &target)).await
+}
+#[tauri::command]
 async fn merge_into(repo: String, source: String, target: String, no_ff: bool) -> R<git::merge::MergeOutcome> {
     blocking(move || git::merge::merge_into(&repo, &source, &target, no_ff)).await
 }
@@ -809,7 +813,7 @@ pub fn run() {
             get_refs, checkout_branch, checkout_commit, checkout_remote, create_branch,
             delete_branch, delete_branches, unmerged_branches, rename_branch, set_upstream, create_tag, delete_tag,
             add_remote, remove_remote,
-            merge, merge_into, abort_merge, rebase, rebase_branch, interactive_rebase,
+            merge, merge_into, squash_merge, abort_merge, rebase, rebase_branch, interactive_rebase,
             fetch, pull, push, push_tag, delete_remote_branch,
             stash_list, stash_save, stash_apply, stash_pop, stash_drop, stash_drop_many, stash_branch,
             undo, undo_list,

@@ -521,6 +521,8 @@
                         <span class="spinner" title={library.working[r.path] ?? app.busyIn[r.path]}></span>
                       {:else if missing}
                         <span class="gone" title={s?.error ?? ""}><Icon name="x" size={12} /></span>
+                      {:else if library.failures[r.path]}
+                        <span class="failed" title={library.failures[r.path]}><Icon name="warning" size={13} /></span>
                       {:else if s?.conflicts}
                         <span class="dot conflict" title="Conflicts"></span>
                       {:else if s?.changes}
@@ -668,6 +670,7 @@
   .row:focus-visible { outline: none; background: var(--surface-2); box-shadow: inset 3px 0 0 var(--accent); }
   .row.sel:focus-visible { background: var(--sel); }
   .state { display: grid; place-items: center; }
+  .failed { display: grid; color: var(--warn); }
   .dot { width: 9px; height: 9px; border-radius: 50%; }
   .dot.clean { border: 2px solid var(--lane-0); }
   .dot.dirty { background: var(--lane-1); }

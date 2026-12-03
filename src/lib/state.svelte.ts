@@ -92,12 +92,14 @@ export interface Layout {
   sidebarHidden: boolean;
   sections: { branches: boolean; remotes: boolean; tags: boolean; worktrees: boolean; submodules: boolean; pinned: boolean; lfs: boolean };
   remotes: Record<string, boolean>;
+  /** Branch folders in the sidebar that are open (true) or closed (false), by key. */
+  folders: Record<string, boolean>;
   /** Sizes of resizable panels in px, by panel id (missing: default). */
   sizes: Record<string, number>;
 }
 const DEFAULT_LAYOUT: Layout = {
   sideW: 240, listW: 55, sidebarHidden: false,
-  sections: { branches: true, remotes: true, tags: false, worktrees: true, submodules: true, pinned: true, lfs: true }, remotes: {}, sizes: {},
+  sections: { branches: true, remotes: true, tags: false, worktrees: true, submodules: true, pinned: true, lfs: true }, remotes: {}, folders: {}, sizes: {},
 };
 
 interface Session {
@@ -552,6 +554,7 @@ class App {
         try {
           const news = await api.fetch(p, null, true);
           this.noteFetched(p);
+          library.clearFailure(p);
           if (p === this.path) await this.refresh();
           else await library.refreshSummaries([p]);
           if (news.length) this.announce(p, news);
@@ -698,7 +701,7 @@ class App {
       localStorage.removeItem("arbor.last");
     } catch {}
     if (session) {
-      this.layout = { ...structuredClone(DEFAULT_LAYOUT), ...session.layout, sections: { ...DEFAULT_LAYOUT.sections, ...session.layout?.sections }, sizes: { ...session.layout?.sizes } };
+      this.layout = { ...structuredClone(DEFAULT_LAYOUT), ...session.layout, sections: { ...DEFAULT_LAYOUT.sections, ...session.layout?.sections }, folders: { ...session.layout?.folders }, sizes: { ...session.layout?.sizes } };
       for (const t of session.tabs) {
         try {
           const info = await api.openRepo(t.path);

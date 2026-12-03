@@ -73,7 +73,7 @@
   // on conflicts, and take it away again if that's aborted (unless edited).
   let prefilled: { subject: string; body: string } | null = null;
   $effect(() => {
-    const busy = st?.state === "merge" || st?.state === "cherrypick" || st?.state === "revert";
+    const busy = st?.state === "merge" || st?.state === "squash" || st?.state === "cherrypick" || st?.state === "revert";
     if (busy && !subject && st?.mergeMessage) {
       const [s, ...rest] = st.mergeMessage.split("\n");
       subject = s;
@@ -101,13 +101,13 @@
   }
 
   const staged = $derived(st?.staged.length ?? 0);
-  const merging = $derived(st?.state === "merge" || st?.state === "cherrypick" || st?.state === "revert");
+  const merging = $derived(st?.state === "merge" || st?.state === "squash" || st?.state === "cherrypick" || st?.state === "revert");
   const rebasePaused = $derived(!!st?.pausedRebase);
   const canCommit = $derived(
     !!subject.trim() && !app.busy && !rebasePaused && !st?.conflicted.length && (staged > 0 || amend || merging),
   );
   const label = $derived(
-    amend ? "Amend last commit" : st?.state === "cherrypick" ? "Commit cherry-pick" : st?.state === "revert" ? "Commit revert" : merging ? "Commit merge" : staged ? `Commit ${staged} file${staged === 1 ? "" : "s"}` : "Commit",
+    amend ? "Amend last commit" : st?.state === "cherrypick" ? "Commit cherry-pick" : st?.state === "revert" ? "Commit revert" : st?.state === "squash" ? "Commit squash merge" : merging ? "Commit merge" : staged ? `Commit ${staged} file${staged === 1 ? "" : "s"}` : "Commit",
   );
 
   async function commit() {

@@ -107,6 +107,8 @@ pub fn commit_signed(repo_path: &str, message: &str, amend: bool, skip_hooks: bo
         if merging || picking {
             repo.cleanup_state()?;
         }
+        // A squash merge is done once it's committed, as with git.
+        let _ = std::fs::remove_file(repo.path().join("SQUASH_MSG"));
         id
     };
     if !skip_hooks {

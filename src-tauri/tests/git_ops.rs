@@ -2730,3 +2730,111 @@ fn fetch_reports_new_commits_on_every_branch() {
     // And nothing again: the next fetch is quiet.
     assert!(fetch(&b).is_empty());
 }
+
+#[test]
+fn concurrent_fetches_of_one_repository_all_succeed() {
+    let (a, _bare, _dest, b) = origin_and_clone();
+    // Plenty of branches on origin, changed between rounds, so each fetch has refs to write and prune.
+    for round in 0..4 {
+        let head = git_in(&a.path, &["rev-parse", "HEAD"]).trim().to_string();
+        let mut stdin = String::new();
+        for i in 0..60 {
+            stdin.push_str(&format!("update refs/heads/b{round}-{i} {head}\n"));
+            if round > 0 {
+                stdin.push_str(&format!("delete refs/heads/b{}-{i}\n", round - 1));
+            }
+        }
+        let mut child = Command::new("git").args(["update-ref", "--stdin"]).current_dir(&a.path).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), stdin.as_bytes()).unwrap();
+        child.wait().unwrap();
+        git_in(&a.path, &["push", "-q", "--prune", "origin", "refs/heads/*:refs/heads/*"]);
+        // Four fetches at once, as Fetch all, the background fetch and an editor's auto-fetch can be.
+        let errors: Vec<String> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..4).map(|_| s.spawn(|| git::remote::fetch(&b, None, true, None, None).err().map(|e| e.to_string()))).collect();
+            hs.into_iter().filter_map(|h| h.join().unwrap()).collect()
+        });
+        assert!(errors.is_empty(), "round {round}: {errors:?}");
+    }
+}
+
+#[test]
+fn fetch_waits_out_another_programs_lock_and_explains_a_stale_one() {
+    let (a, _bare, _dest, b) = origin_and_clone();
+    a.write("n.txt", "n\n");
+    a.commit_all("new on main");
+    git_in(&a.path, &["push", "-q", "origin", "main"]);
+    // Another program holds origin/main's lock for a moment, then lets go.
+    let lock = Path::new(&b).join(".git/refs/remotes/origin/main.lock");
+    std::fs::write(&lock, "").unwrap();
+    let l2 = lock.clone();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        std::fs::remove_file(l2).unwrap();
+    });
+    let news = git::remote::fetch(&b, None, true, None, None).unwrap();
+    t.join().unwrap();
+    assert_eq!(news.len(), 1, "the fetch went through once the lock was gone");
+
+    // A lock nobody removes (a crashed Git): a clear message naming the file.
+    a.write("n.txt", "n2\n");
+    a.commit_all("again");
+    git_in(&a.path, &["push", "-q", "origin", "main"]);
+    std::fs::write(&lock, "").unwrap();
+    let e = git::remote::fetch(&b, None, true, None, None).unwrap_err().to_string();
+    assert!(e.contains("Another Git program") && e.contains("main.lock"), "{e}");
+}
+
+#[test]
+fn squash_merge_stages_the_branch_as_one_change() {
+    let r = Repo::new();
+    r.write("f.txt", "base\n");
+    r.commit_all("base");
+    r.git(&["checkout", "-q", "-b", "feature"]);
+    r.write("g.txt", "g\n");
+    r.commit_all("add g");
+    r.write("g.txt", "g2\n");
+    r.commit_all("tweak g");
+    r.git(&["checkout", "-q", "main"]);
+    r.write("h.txt", "h\n");
+    r.commit_all("main work");
+
+    // From another branch: main is checked out first.
+    r.git(&["checkout", "-q", "feature"]);
+    let m = git::merge::squash_into(&r.path, "feature", "main").unwrap();
+    assert_eq!(m.result, "squashed");
+    assert_eq!(r.git(&["rev-parse", "--abbrev-ref", "HEAD"]).trim(), "main");
+    let st = git::status::status(&r.path).unwrap();
+    assert_eq!(st.state, "squash");
+    assert_eq!(st.staged.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), vec!["g.txt"]);
+    assert_eq!(st.merge_message.as_deref(), Some("Squash feature into main\n\n* add g\n* tweak g"));
+    git::commit::commit(&r.path, "Feature, squashed", false, false).unwrap();
+    // One parent: the branch's commits aren't on main.
+    assert_eq!(r.git(&["rev-list", "--parents", "-1", "HEAD"]).split_whitespace().count(), 2);
+    assert_eq!(r.subjects(), vec!["Feature, squashed", "main work", "base"]);
+    assert_eq!(r.read("g.txt"), "g2\n");
+    assert_eq!(git::status::status(&r.path).unwrap().state, "clean");
+    assert!(!Path::new(&r.path).join(".git/SQUASH_MSG").exists());
+    assert_eq!(git::merge::squash_into(&r.path, "main", "main").unwrap().result, "up-to-date");
+
+    // A conflict stops it; aborting puts everything back.
+    r.git(&["checkout", "-q", "-b", "other", "HEAD~1"]);
+    r.write("g.txt", "other\n");
+    r.commit_all("other g");
+    let m = git::merge::squash_into(&r.path, "other", "main").unwrap();
+    assert_eq!((m.result, m.conflicts.clone()), ("conflicts", vec!["g.txt".to_string()]));
+    assert_eq!(git::status::status(&r.path).unwrap().state, "squash");
+    assert!(git::commit::commit(&r.path, "nope", false, false).is_err());
+    git::merge::abort(&r.path).unwrap();
+    let st = git::status::status(&r.path).unwrap();
+    assert_eq!((st.state, st.staged.len(), st.conflicted.len()), ("clean", 0, 0));
+    assert_eq!(r.read("g.txt"), "g2\n");
+
+    // Undo takes a squash back too, and a lone commit keeps its message.
+    r.git(&["checkout", "-q", "-b", "one", "main"]);
+    r.write("k.txt", "k\n");
+    r.commit_all("add k\n\nwith a body");
+    git::merge::squash_into(&r.path, "one", "main").unwrap();
+    assert_eq!(git::status::status(&r.path).unwrap().merge_message.as_deref(), Some("add k\n\nwith a body"));
+    git::undo::undo(&r.path).unwrap();
+    assert!(!Path::new(&r.path).join("k.txt").exists());
+}

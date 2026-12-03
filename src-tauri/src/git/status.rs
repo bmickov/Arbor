@@ -19,7 +19,7 @@ pub struct WorkingStatus {
     pub staged: Vec<FileEntry>,
     pub unstaged: Vec<FileEntry>,
     pub conflicted: Vec<FileEntry>,
-    /// clean | merge | rebase | cherrypick | revert | other
+    /// clean | merge | squash | rebase | cherrypick | revert | other
     pub state: &'static str,
     pub branch: Option<String>,
     pub head: Option<String>,
@@ -213,7 +213,11 @@ pub fn status(repo_path: &str) -> Result<WorkingStatus> {
 
     let (upstream, ahead, behind) = upstream_info(&repo);
     let head = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
-    let merge_message = std::fs::read_to_string(repo.path().join("MERGE_MSG"))
+    // A squash merge leaves no merge state, only its message: it's under way
+    // while there's something staged (or conflicted) to commit.
+    let squash = repo.path().join("SQUASH_MSG");
+    let squashing = repo.state() == git2::RepositoryState::Clean && (!staged.is_empty() || !conflicted.is_empty()) && squash.exists();
+    let merge_message = std::fs::read_to_string(repo.path().join(if squashing { "SQUASH_MSG" } else { "MERGE_MSG" }))
         .ok()
         .map(|m| m.lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>().join("\n").trim().to_string());
 
@@ -221,7 +225,13 @@ pub fn status(repo_path: &str) -> Result<WorkingStatus> {
         staged,
         unstaged,
         conflicted,
-        state: if super::rebase::paused(&repo).is_some() { "rebase" } else { state_name(repo.state()) },
+        state: if super::rebase::paused(&repo).is_some() {
+            "rebase"
+        } else if squashing {
+            "squash"
+        } else {
+            state_name(repo.state())
+        },
         branch: head_branch(&repo),
         head: head.as_ref().map(|c| c.id().to_string()),
         head_summary: head.as_ref().map(super::summary),

@@ -105,7 +105,10 @@
       <p class="summary">
         <b>{target}</b> has {cmp.aheadTotal} commit{cmp.aheadTotal === 1 ? "" : "s"} that <b>{base}</b> doesn't{cmp.behindTotal ? `, and is missing ${cmp.behindTotal}` : ""}.
         {cmp.files.length} file{cmp.files.length === 1 ? "" : "s"} would change.
-        {#if canMerge}<button class="btn small primary" onclick={() => act.mergeInto(target, base)}><Icon name="merge" size={13} /> Merge {target} into {base}</button>{/if}
+        {#if canMerge}
+          <button class="btn small" title="Stage all of {target}'s changes as one commit on {base}" onclick={() => act.squashInto(target, base)}>Squash merge</button>
+          <button class="btn small primary" onclick={() => act.mergeInto(target, base)}><Icon name="merge" size={13} /> Merge {target} into {base}</button>
+        {/if}
       </p>
       {#if prediction && (prediction.result === "clean" || prediction.result === "conflicts" || prediction.result === "fast-forward")}
         <p class="predict {prediction.result}" title={prediction.conflicts.join("\n")}>

@@ -55,7 +55,11 @@
       {#if s.items?.length}
         <ul class="items">
           {#each s.items as it}
-            <li><span class="itext">{it.text}</span>{#if it.note}<span class="inote" class:warn={it.warn}>{it.note}</span>{/if}</li>
+            {#if it.detail}
+              <li class="long"><span class="itext">{it.text}</span><span class="idetail">{it.detail}</span></li>
+            {:else}
+              <li><span class="itext">{it.text}</span>{#if it.note}<span class="inote" class:warn={it.warn}>{it.note}</span>{/if}</li>
+            {/if}
           {/each}
         </ul>
       {/if}
@@ -103,11 +107,15 @@
   @keyframes rise { from { transform: translateY(6px); opacity: 0; } }
   h2 { margin: 0; font-size: calc(var(--fs) * 15); font-weight: 700; }
   .items {
-    list-style: none; margin: 0; padding: 4px 0; max-height: 220px; overflow-y: auto;
+    list-style: none; margin: 0; padding: 4px 0; max-height: min(320px, 50vh); overflow-y: auto;
     border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2);
   }
   .items li { display: flex; align-items: center; gap: 10px; padding: 3px 10px; min-height: 26px; }
   .itext { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; user-select: text; }
+  /* An item with something to read: its name, then the text below it. */
+  .items li.long { flex-direction: column; align-items: stretch; gap: 2px; padding: 7px 10px; }
+  .items li.long + li { border-top: 1px solid var(--line-soft); }
+  .idetail { color: var(--ink-2); font-size: calc(var(--fs) * 12); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
   .inote { flex: none; font-size: calc(var(--fs) * 11.5); color: var(--ink-3); }
   .inote.warn { color: var(--warn); border: 1px solid currentColor; border-radius: 4px; padding: 0 5px; font-weight: 600; }
   .body { margin: 0; color: var(--ink-2); white-space: pre-wrap; user-select: text; }

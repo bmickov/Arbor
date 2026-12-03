@@ -1,6 +1,7 @@
 <script lang="ts">
   import * as act from "../lib/actions";
   import { api, type Stacked, type SubmoduleInfo, type WorktreeInfo } from "../lib/api";
+  import { branchTree } from "../lib/branchtree";
   import { draggable, dropTarget, type Payload } from "../lib/drag.svelte";
   import { app, type View } from "../lib/state.svelte";
   import { menu, toasts } from "../lib/ui.svelte";
@@ -26,7 +27,7 @@
       picked.has(name) ? picked.delete(name) : picked.add(name);
       anchor = name;
     } else if (e.shiftKey) {
-      const names = locals.map((b) => b.name);
+      const names = localRows.flatMap((r) => (r.kind === "branch" ? [r.b.name] : []));
       const from = anchor ?? shown ?? name;
       const a = names.includes(from) ? names.indexOf(from) : names.indexOf(name), b = names.indexOf(name);
       picked.clear();
@@ -142,6 +143,74 @@
     roots.forEach((b) => walk(b, 0));
     return out;
   });
+  // Branch names with slashes become folders, as in Tower. A filter shows
+  // the plain list, so every match is visible. Stacked branches stay
+  // under their parent, wherever that is.
+  type Local = (typeof locals)[number];
+  type LocalRow =
+    | { kind: "folder"; key: string; label: string; depth: number; count: number; open: boolean; head: boolean }
+    | { kind: "branch"; b: Local; label: string; depth: number; stacked: boolean };
+  const folders = $derived(app.layout.folders);
+  const localRows = $derived.by((): LocalRow[] => {
+    if (filter) return ordered.map(({ b, depth }) => ({ kind: "branch", b, label: b.name, depth, stacked: depth > 0 }));
+    const under = new Map<string, { b: Local; depth: number }[]>();
+    let last: { b: Local; depth: number }[] = [];
+    const roots: Local[] = [];
+    for (const o of ordered) {
+      if (o.depth) last.push(o);
+      else (roots.push(o.b), under.set(o.b.name, (last = [])));
+    }
+    const out: LocalRow[] = [];
+    for (const r of branchTree(roots, (b) => b.name, "l:", (k) => folders[k] ?? true)) {
+      if (r.kind === "folder") {
+        const head = r.items.some((b) => b.isHead || under.get(b.name)!.some((o) => o.b.isHead));
+        out.push({ kind: "folder", key: r.key, label: r.label, depth: r.depth, count: r.count, open: r.open, head });
+        continue;
+      }
+      out.push({ kind: "branch", b: r.item, label: r.label, depth: r.depth, stacked: false });
+      for (const o of under.get(r.item.name)!) out.push({ kind: "branch", b: o.b, label: o.b.name, depth: r.depth + o.depth, stacked: true });
+    }
+    return out;
+  });
+  const remoteRows = (remote: string, list: NonNullable<typeof refs>["remotes"][number]["branches"]) =>
+    filter
+      ? list.map((rb) => ({ kind: "leaf" as const, key: rb.fullName, label: rb.name, depth: 0, item: rb }))
+      : branchTree(list, (rb) => rb.name, `r:${remote}:`, (k) => folders[k] ?? false);
+
+  function toggleFolder(key: string, isOpen: boolean) {
+    folders[key] = !isOpen;
+  }
+  function folderMenu(e: MouseEvent, key: string, isOpen: boolean, prefix: string, local: boolean) {
+    const ns = key.slice(0, key.length - prefix.length);
+    const all = (to: boolean) => () => {
+      const names = local ? (refs?.local ?? []).map((b) => b.name) : (refs?.remotes.find((r) => ns === `r:${r.name}:`)?.branches ?? []).map((b) => b.name);
+      // Every folder of the list, nested ones too.
+      for (const n of names) {
+        const parts = n.split("/");
+        for (let i = 1; i < parts.length; i++) folders[`${ns}${parts.slice(0, i).join("/")}/`] = to;
+      }
+    };
+    const inside = (refs?.local ?? []).filter((b) => b.name.startsWith(prefix));
+    menu.fromEvent(e, [
+      { label: isOpen ? "Collapse" : "Expand", action: () => toggleFolder(key, isOpen) },
+      { label: "Expand all folders", action: all(true) },
+      { label: "Collapse all folders", action: all(false) },
+      ...(local
+        ? [
+            { separator: true },
+            {
+              label: `Select ${inside.length} branches`,
+              action: () => {
+                picked.clear();
+                for (const b of inside) picked.add(b.name);
+                folders[key] = true;
+              },
+            },
+          ]
+        : []),
+    ], prefix);
+  }
+
   const total = $derived((refs?.local.length ?? 0) + (refs?.remotes.reduce((n, r) => n + r.branches.length, 0) ?? 0));
 
   function go(v: View) {
@@ -296,7 +365,20 @@
       </header>
       {#if open.branches}
         <ul>
-          {#each ordered as { b, depth } (b.name)}
+          {#each localRows as row (row.kind === "folder" ? row.key : row.b.name)}
+            {#if row.kind === "folder"}
+              <li style:padding-left="{row.depth * 14}px">
+                <button class="item folder" class:head={row.head} aria-expanded={row.open} title={row.head && !row.open ? "The current branch is in this folder" : null}
+                  onclick={() => toggleFolder(row.key, row.open)}
+                  oncontextmenu={(e) => folderMenu(e, row.key, row.open, row.key.slice(2), true)}>
+                  <span class="chev" class:open={row.open}><Icon name="chevron" size={11} /></span>
+                  <span class="name">{row.label}</span>
+                  <span class="faint count">{row.count}</span>
+                </button>
+              </li>
+            {:else}
+            {@const b = row.b}
+            {@const depth = row.depth}
             {@const st = stackOf.get(b.name)}
             <li style:padding-left="{depth * 14}px">
               <button class="item" class:head={b.isHead} class:picked={picked.has(b.name)} class:shown={!picked.size && shown === b.name}
@@ -306,8 +388,8 @@
                 oncontextmenu={(e) => branchContext(e, b.name)}
                 use:draggable={() => ({ payload: { kind: "branch", name: b.name }, label: b.name })}
                 use:dropTarget={{ accepts: act.acceptsOnBranch(b.name, b.isHead), drop: (p, e) => act.dropOnBranch(p, b.name, e) }}>
-                {#if depth}<span class="stem" title="Stacked on {st?.parent}">↳</span>{:else}<span class="dot" class:current={b.isHead}></span>{/if}
-                <span class="name" title={st ? `${b.name} — stacked on ${st.parent}` : b.name}>{b.name}</span>
+                {#if row.stacked}<span class="stem" title="Stacked on {st?.parent}">↳</span>{:else}<span class="dot" class:current={b.isHead}></span>{/if}
+                <span class="name" title={st ? `${b.name} — stacked on ${st.parent}` : b.name}>{row.label}</span>
                 {#if st?.behind}
                   <span class="restack" role="button" tabindex="-1" title="{st.parent} has {st.behind} new commit{st.behind === 1 ? '' : 's'}. Click to restack {b.name} onto it."
                     onclick={(e) => { e.stopPropagation(); act.restack(b.name); }} onkeydown={() => {}}>restack</span>
@@ -317,6 +399,7 @@
                 {#if b.behind}<span class="ab" title="{b.behind} to pull">↓{b.behind}</span>{/if}
               </button>
             </li>
+            {/if}
           {:else}
             <li class="none faint">{filter ? "No matching branches" : "No branches yet — make a first commit"}</li>
           {/each}
@@ -352,19 +435,32 @@
                 <span class="name">{r.name}</span>
               </button>
               {#if isOpen}
-                {@const list = r.branches.filter((b) => match(b.fullName))}
+                {@const list = remoteRows(r.name, r.branches.filter((b) => match(b.fullName)))}
                 <ul class="nested">
-                  {#each list.slice(0, pageSize[r.name] ?? LIMIT) as rb (rb.fullName)}
-                    <li>
-                      <button class="item"
+                  {#each list.slice(0, pageSize[r.name] ?? LIMIT) as row (row.key)}
+                    {#if row.kind === "folder"}
+                      <li style:padding-left="{row.depth * 14}px">
+                        <button class="item folder" aria-expanded={row.open}
+                          onclick={() => toggleFolder(row.key, row.open)}
+                          oncontextmenu={(e) => folderMenu(e, row.key, row.open, row.key.slice(`r:${r.name}:`.length), false)}>
+                          <span class="chev" class:open={row.open}><Icon name="chevron" size={11} /></span>
+                          <span class="name">{row.label}</span>
+                          <span class="faint count">{row.count}</span>
+                        </button>
+                      </li>
+                    {:else}
+                    {@const rb = row.item}
+                    <li style:padding-left="{row.depth * 14}px">
+                      <button class="item" title={rb.fullName}
                         onclick={() => act.showHistory(rb.fullName)}
                         ondblclick={() => act.checkoutRemote(rb.fullName)}
                         oncontextmenu={(e) => act.remoteBranchMenu(e, rb.fullName)}
                         use:draggable={() => ({ payload: { kind: "remote-branch", fullName: rb.fullName }, label: rb.fullName })}>
                         <span class="dot remote"></span>
-                        <span class="name">{rb.name}</span>
+                        <span class="name">{row.label}</span>
                       </button>
                     </li>
+                    {/if}
                   {/each}
                   {@render more(r.name, list.length)}
                 </ul>
@@ -536,6 +632,12 @@
   .add:hover { background: var(--surface-3); color: var(--ink); }
   .chev { display: inline-grid; transition: rotate 0.12s; }
   .chev.open { rotate: 90deg; }
+  /* Branch folders: a chevron where a branch has its dot, so names line up. */
+  .item.folder { gap: 6px; color: var(--ink-2); }
+  .item.folder .chev { width: 8px; margin-right: 2px; color: var(--ink-3); place-items: center; }
+  .item.folder .name { color: var(--ink-2); }
+  .item.folder.head .name { color: var(--ink); font-weight: 600; }
+  .item.folder .count { margin-left: auto; font-size: calc(var(--fs) * 11); font-variant-numeric: tabular-nums; }
   ul { list-style: none; margin: 0; padding: 0; }
   .nested { padding-left: 14px; }
   .item {

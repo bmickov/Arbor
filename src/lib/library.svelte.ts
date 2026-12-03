@@ -4,10 +4,48 @@
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { EXAMPLE_PATH } from "./platform";
 import { api, type Bookmark, type Creds, type Group, type Library, type RepoSummary } from "./api";
-import { dialog, toasts } from "./ui.svelte";
+import { dialog, toasts, type Toast } from "./ui.svelte";
+
+function why(e: unknown) {
+  return String(e).replace(/^AUTH_REQUIRED:/, "sign-in needed — ").replace(/^REJECTED:/, "rejected — ");
+}
+
+/**
+ * Failures, for a message: one says what went wrong (its first line, cut
+ * short); several are named, and Details has the rest.
+ */
+function brief(failed: string[]) {
+  if (failed.length === 1) {
+    const first = failed[0].split("\n")[0];
+    return `${first.length > 110 ? `${first.slice(0, 108).trimEnd()}…` : first}`;
+  }
+  const names = failed.map((f) => f.split(": ")[0]);
+  return names.length > 6 ? `${names.slice(0, 5).join(", ")} and ${names.length - 5} more.` : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}.`;
+}
+
+/** "Details" on a bulk result: every failure, in full, in a list you can read at leisure. */
+function details(what: string, failed: string[]): Toast["action"] {
+  if (!failed.length) return undefined;
+  return {
+    label: "Details",
+    run: () =>
+      void dialog.show({
+        title: `${what} failed in ${failed.length} ${failed.length === 1 ? "repository" : "repositories"}`,
+        body: "Each repository and what went wrong. Open one to try again with a sign-in, or once the problem is fixed.",
+        items: failed.map((f) => {
+          const [name, ...rest] = f.split(": ");
+          return { text: name, detail: rest.join(": ") };
+        }),
+        confirm: "OK",
+        cancel: null,
+      }),
+  };
+}
 
 class LibraryState {
   groups = $state<Group[]>([]);
+  /** What went wrong in each repository the last time a fetch, pull or push there failed, until one works. */
+  failures = $state<Record<string, string>>({});
   repos = $state<Bookmark[]>([]);
   // Raw: only ever replaced whole, never changed in place, so no need for deep proxies.
   summaries = $state.raw<Record<string, RepoSummary>>({});
@@ -199,6 +237,13 @@ class LibraryState {
     }
   }
 
+  clearFailure(path: string) {
+    if (!(path in this.failures)) return;
+    const f = { ...this.failures };
+    delete f[path];
+    this.failures = f;
+  }
+
   /** Fetch every repository (or the given ones) a few at a time. */
   async fetchAll(paths?: string[]) {
     const list = (paths ?? this.repos.map((r) => r.path)).filter((p) => this.summaries[p]?.ok !== false);
@@ -215,11 +260,15 @@ class LibraryState {
         this.working = { ...this.working, [p]: "Fetching" };
         try {
           const n = await api.fetch(p, null, true);
+          this.clearFailure(p);
           if (n.length) news.push({ name: this.name(p), commits: n.reduce((t, b) => t + b.commits, 0), branches: n.length });
         } catch (e) {
           // No remotes is not a failure worth reporting in bulk.
           if (String(e).includes("no remotes")) noRemote++;
-          else failed.push(`${this.name(p)}: ${String(e).replace(/^AUTH_REQUIRED:/, "sign-in needed — ")}`);
+          else {
+            failed.push(`${this.name(p)}: ${why(e)}`);
+            this.failures = { ...this.failures, [p]: `Fetch failed: ${why(e)}` };
+          }
         } finally {
           const w = { ...this.working };
           delete w[p];
@@ -240,7 +289,7 @@ class LibraryState {
     const what = (x: (typeof news)[number]) => (x.commits ? `${x.name} (${x.commits} new commit${x.commits === 1 ? "" : "s"})` : `${x.name} (new branches)`);
     const fresh = !news.length ? " Nothing new." : ` New in ${news.slice(0, 4).map(what).join(", ")}${news.length > 4 ? `, and ${news.length - 4} more` : ""}.`;
     if (failed.length) {
-      toasts.push("error", `Fetched ${fetched} of ${list.length - noRemote}.${fetched ? fresh : ""}${skipped} These failed:\n${failed.slice(0, 6).join("\n")}${failed.length > 6 ? `\n…and ${failed.length - 6} more` : ""}`);
+      toasts.push("error", `Fetched ${fetched} of ${list.length - noRemote}.${fetched ? fresh : ""}${skipped} ${failed.length === 1 ? "This one failed:\n" : `${failed.length} failed: `}${brief(failed)}`, details("Fetch", failed));
     } else {
       toasts.push("success", `Fetched ${plural(fetched)}.${fresh}${skipped}`, undefined, news.length ? 8000 : undefined);
     }
@@ -260,8 +309,10 @@ class LibraryState {
         this.working = { ...this.working, [p]: doing };
         try {
           await work(p);
+          this.clearFailure(p);
         } catch (e) {
-          failed.push(`${this.name(p)}: ${String(e).replace(/^AUTH_REQUIRED:/, "sign-in needed — ").replace(/^REJECTED:/, "rejected — ")}`);
+          failed.push(`${this.name(p)}: ${why(e)}`);
+          this.failures = { ...this.failures, [p]: `${doing === "Pulling" ? "Pull" : doing === "Pushing" ? "Push" : doing} failed: ${why(e)}` };
         } finally {
           const w = { ...this.working };
           delete w[p];
@@ -280,8 +331,8 @@ class LibraryState {
     return failed;
   }
 
-  private failures(failed: string[]) {
-    return failed.length ? `\nThese failed:\n${failed.slice(0, 6).join("\n")}${failed.length > 6 ? `\n…and ${failed.length - 6} more` : ""}` : "";
+  private failedText(failed: string[]) {
+    return failed.length ? `\n${failed.length === 1 ? "This one failed:\n" : `${failed.length} failed: `}${brief(failed)}` : "";
   }
 
   /** Which of these can pull or push: on a branch with an upstream, and not busy in a tab. */
@@ -311,7 +362,7 @@ class LibraryState {
       current && pulled.length ? `${current} already up to date.` : "",
       stopped.length ? `Stopped on conflicts in ${stopped.join(", ")}: open ${stopped.length === 1 ? "it" : "them"} to resolve.` : "",
     ].filter(Boolean);
-    toasts.push(failed.length || stopped.length ? "error" : "success", parts.join(" ") + this.failures(failed));
+    toasts.push(failed.length || stopped.length ? "error" : "success", parts.join(" ") + this.failedText(failed), details("Pull", failed));
   }
 
   /** Push each repository's current branch to its upstream, where it has commits to push. */
@@ -325,7 +376,7 @@ class LibraryState {
       pushed.push(this.name(p));
     });
     const ok = pushed.length ? `Pushed ${pushed.length === 1 ? pushed[0] : `${pushed.length} repositories (${pushed.slice(0, 4).join(", ")}${pushed.length > 4 ? ", …" : ""})`}.` : "Nothing was pushed.";
-    toasts.push(failed.length ? "error" : "success", ok + this.failures(failed));
+    toasts.push(failed.length ? "error" : "success", ok + this.failedText(failed), details("Push", failed));
   }
 
   name(path: string) {

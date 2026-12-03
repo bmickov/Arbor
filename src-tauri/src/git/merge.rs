@@ -106,6 +106,74 @@ pub fn merge_into(repo_path: &str, source: &str, target: &str, no_ff: bool) -> R
     merge(repo_path, source, no_ff)
 }
 
+/// Squash-merge `source` into `target` (checked out first when needed), as
+/// `git merge --squash` does: all of its changes are staged as one change,
+/// with a message listing its commits, for you to commit or abort. No merge
+/// is recorded, so the branch's own commits stay off `target`.
+pub fn squash_into(repo_path: &str, source: &str, target: &str) -> Result<MergeOutcome> {
+    let repo = open(repo_path)?;
+    if repo.state() != git2::RepositoryState::Clean {
+        return err("Finish or abort the operation in progress first.");
+    }
+    super::rebase::require_not_paused(&repo)?;
+    require_tracked_clean(&repo, "merge")?;
+    if head_branch(&repo).as_deref() != Some(target) {
+        checkout_branch(repo_path, target)?;
+    }
+    let repo = open(repo_path)?;
+    let theirs = resolve(&repo, source)?;
+    let head = repo.head()?.peel_to_commit()?;
+    if head.id() == theirs || repo.graph_descendant_of(head.id(), theirs)? {
+        return Ok(MergeOutcome { result: "up-to-date", conflicts: vec![] });
+    }
+    let here = head_branch(&repo).unwrap_or_else(|| short(head.id()));
+    let message = squash_message(&repo, head.id(), theirs, source, &here)?;
+
+    let mut mo = MergeOptions::new();
+    mo.find_renames(true);
+    let mut co = CheckoutBuilder::new();
+    co.safe().allow_conflicts(true).conflict_style_merge(true);
+    repo.merge(&[&repo.find_annotated_commit(theirs)?], Some(&mut mo), Some(&mut co))?;
+    // Not a merge: drop git's merge state (the commit gets one parent) and
+    // leave the message where git leaves it for a squash.
+    for f in ["MERGE_HEAD", "MERGE_MODE", "MERGE_MSG"] {
+        let _ = std::fs::remove_file(repo.path().join(f));
+    }
+    std::fs::write(repo.path().join("SQUASH_MSG"), message)?;
+    undo::record(&repo, format!("Squash {source} into {here}"), Action::AbortMerge { oid: head.id().to_string() });
+
+    let index = repo.index()?;
+    let conflicts: Vec<String> = if index.has_conflicts() {
+        index
+            .conflicts()?
+            .filter_map(|c| c.ok())
+            .filter_map(|c| c.our.or(c.their).or(c.ancestor))
+            .map(|e| String::from_utf8_lossy(&e.path).to_string())
+            .collect()
+    } else {
+        vec![]
+    };
+    Ok(MergeOutcome { result: if conflicts.is_empty() { "squashed" } else { "conflicts" }, conflicts })
+}
+
+/// "Squash feature into main" and the commits it brings, oldest first; a
+/// single commit keeps its own message.
+fn squash_message(repo: &git2::Repository, head: git2::Oid, theirs: git2::Oid, source: &str, here: &str) -> Result<String> {
+    let mut walk = repo.revwalk()?;
+    walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::REVERSE)?;
+    walk.push(theirs)?;
+    walk.hide(head)?;
+    let commits: Vec<git2::Commit> = walk.filter_map(|id| id.ok()).filter_map(|id| repo.find_commit(id).ok()).collect();
+    if let [only] = commits.as_slice() {
+        return Ok(only.message().unwrap_or("").trim_end().to_string() + "\n");
+    }
+    let mut msg = format!("Squash {source} into {here}\n\n");
+    for c in &commits {
+        msg += &format!("* {}\n", super::summary(c));
+    }
+    Ok(msg)
+}
+
 /// Abandon a merge (or cherry-pick/revert) that stopped on conflicts.
 pub fn abort(repo_path: &str) -> Result<()> {
     let repo = open(repo_path)?;
@@ -116,5 +184,6 @@ pub fn abort(repo_path: &str) -> Result<()> {
         super::hard_reset_to(&repo, h)?;
     }
     repo.cleanup_state()?;
+    let _ = std::fs::remove_file(repo.path().join("SQUASH_MSG"));
     Ok(())
 }
