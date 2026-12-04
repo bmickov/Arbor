@@ -60,6 +60,16 @@
     } else if (e.key === "Escape") picked.clear();
   }
 
+  // The selection belongs to one repository: switching tabs drops it, so a
+  // branch of the same name elsewhere is never deleted by mistake.
+  let pickedIn = "";
+  $effect(() => {
+    const p = app.path;
+    if (p === pickedIn) return;
+    pickedIn = p;
+    picked.clear();
+    anchor = null;
+  });
   // Forget picks for branches that no longer exist (deleted, renamed).
   $effect(() => {
     const all = new Set(app.refs?.local.map((b) => b.name) ?? []);

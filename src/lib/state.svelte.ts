@@ -346,6 +346,7 @@ class App {
   /** Set when the window regains focus: file contents may differ even if status doesn't. */
   workdirMayHaveChanged = false;
   private queued = false;
+  private queuedLog = false;
 
   constructor() {
     listen<{ repo: string; text: string }>("git-progress", (e) => this.setProgress(e.payload.repo, e.payload.text)).catch(() => {});
@@ -484,6 +485,10 @@ class App {
   /** Make tab `i` active (-1 shows the repository manager). */
   switchTo(i: number, info?: RepoInfo) {
     if (i === this.active && this.repo) return;
+    // Dialogs about the repository you're leaving don't carry over: Save in
+    // its settings would otherwise write to the next one.
+    this.pullDialog = null;
+    this.repoSettings = false;
     if (this.active >= 0 && this.tabs[this.active]) this.tabs[this.active].saved = this.snapshot();
     this.active = i;
     this.persistTabs();
@@ -724,7 +729,9 @@ class App {
   async refresh(withLog = false) {
     if (!this.repo) return;
     if (this.refreshing) {
+      // Run again once this one's done, with the history too if either asked.
       this.queued = true;
+      this.queuedLog ||= withLog;
       return;
     }
     this.refreshing = true;
@@ -781,8 +788,9 @@ class App {
       this.refreshCost = performance.now() - started;
       this.refreshedAt = Date.now();
       if (this.queued) {
-        this.queued = false;
-        this.refresh(withLog);
+        const log = this.queuedLog;
+        this.queued = this.queuedLog = false;
+        this.refresh(log);
       }
     }
   }
@@ -858,11 +866,13 @@ class App {
 
   /**
    * Run a repository operation. `fn` receives credentials when the remote
-   * asked for them on an earlier attempt.
+   * asked for them on an earlier attempt. It runs in the open repository,
+   * or in `path` (the next step of an operation started there, after you
+   * switched tabs).
    */
-  async run<T>(label: string, fn: (creds?: Creds, path?: string) => Promise<T>, opts: { success?: string | ((r: T) => string | null); quiet?: boolean } = {}): Promise<T | undefined> {
-    if (!this.repo) return;
-    const path = this.path;
+  async run<T>(label: string, fn: (creds?: Creds, path?: string) => Promise<T>, opts: { success?: string | ((r: T) => string | null); quiet?: boolean; path?: string } = {}): Promise<T | undefined> {
+    const path = opts.path ?? (this.repo ? this.path : "");
+    if (!path) return;
     const already = this.busyIn[path] ?? library.working[path];
     if (already) {
       toasts.push("info", `Wait for “${already}” to finish first.`);
@@ -928,7 +938,7 @@ class App {
   }
 
   /** Like run, but swallows the rethrown error (the toast already showed it). */
-  async act<T>(label: string, fn: (creds?: Creds, path?: string) => Promise<T>, opts: { success?: string | ((r: T) => string | null) } = {}) {
+  async act<T>(label: string, fn: (creds?: Creds, path?: string) => Promise<T>, opts: { success?: string | ((r: T) => string | null); path?: string } = {}) {
     try {
       return await this.run(label, fn, opts);
     } catch {
@@ -937,7 +947,7 @@ class App {
   }
 
   /** A message about another repository than the one on screen says which. */
-  private where(path: string, msg: string) {
+  where(path: string, msg: string) {
     if (path === this.path) return msg;
     const name = library.repos.find((r) => r.path === path)?.name ?? path.split(/[\\/]/).pop();
     return `${name}: ${msg}`;

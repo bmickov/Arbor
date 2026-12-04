@@ -2838,3 +2838,24 @@ fn squash_merge_stages_the_branch_as_one_change() {
     git::undo::undo(&r.path).unwrap();
     assert!(!Path::new(&r.path).join("k.txt").exists());
 }
+
+#[test]
+fn deletes_a_branch_on_a_remote_whose_name_has_a_slash() {
+    let r = Repo::new();
+    let d = tempfile::tempdir().unwrap();
+    let bare = d.path().join("team.git");
+    assert!(Command::new("git").args(["init", "-q", "--bare"]).arg(&bare).status().unwrap().success());
+    r.write("a.txt", "one\n");
+    r.commit_all("Start");
+    r.git(&["remote", "add", "team/origin", bare.to_str().unwrap()]);
+    r.git(&["branch", "feature/x"]);
+    git::remote::push(&r.path, Some("feature/x"), Some("team/origin"), false, false, true, None, None).unwrap();
+    assert!(r.git(&["branch", "-r"]).contains("team/origin/feature/x"));
+    // "team/origin/feature/x" is branch feature/x of remote team/origin, not
+    // branch origin/feature/x of a remote called "team".
+    git::remote::delete_remote_branch(&r.path, "team/origin/feature/x", None, None).unwrap();
+    let on_server = Command::new("git").arg("--git-dir").arg(&bare).args(["branch", "--list", "feature/x"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&on_server.stdout).trim().is_empty(), "deleted on the server");
+    assert!(!r.git(&["branch", "-r"]).contains("team/origin/feature/x"));
+    assert!(git::remote::delete_remote_branch(&r.path, "nowhere/x", None, None).is_err());
+}

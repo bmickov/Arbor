@@ -156,7 +156,10 @@
       </main>
     </div>
     {#if app.fileHistoryPath}
-      <Lazy name="fileHistory" path={app.fileHistoryPath} onclose={() => (app.fileHistoryPath = null)} />
+      <!-- One per repository and file: nothing of another file's history or blame lingers. -->
+      {#key `${app.repo.path}\n${app.fileHistoryPath}`}
+        <Lazy name="fileHistory" path={app.fileHistoryPath} onclose={() => (app.fileHistoryPath = null)} />
+      {/key}
     {/if}
   {:else}
     <div class="home"><RepoManager /></div>

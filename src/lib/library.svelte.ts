@@ -55,6 +55,10 @@ class LibraryState {
   bulk = $state<string | null>(null);
   private loaded = false;
   private refreshing = false;
+  /** The newest summary request for each path: an older answer arriving
+   *  later (a slow full poll) mustn't overwrite a newer one. */
+  private asked = new Map<string, number>();
+  private asks = 0;
 
   async load() {
     const lib = await api.library();
@@ -82,11 +86,13 @@ class LibraryState {
     if (!list.length) return;
     if (!paths) this.refreshing = true;
     this.loading = true;
+    const ask = ++this.asks;
+    for (const p of list) this.asked.set(p, ask);
     try {
       const sums = await api.summaries(list);
       // Only the ones that changed: an unchanged poll then redraws nothing
       // (the tab bar and the repository list both read these).
-      const fresh = sums.filter((s) => JSON.stringify(s) !== JSON.stringify(this.summaries[s.path]));
+      const fresh = sums.filter((s) => this.asked.get(s.path) === ask && JSON.stringify(s) !== JSON.stringify(this.summaries[s.path]));
       if (fresh.length) {
         const next = { ...this.summaries };
         for (const s of fresh) next[s.path] = s;
@@ -244,8 +250,16 @@ class LibraryState {
     this.failures = f;
   }
 
+  /** One bulk operation at a time: two would mix up their progress and spinners. */
+  private waitForBulk() {
+    if (!this.bulk) return false;
+    toasts.push("info", `Wait for “${this.bulk.replace(/….*$/, "")}” to finish first.`);
+    return true;
+  }
+
   /** Fetch every repository (or the given ones) a few at a time. */
   async fetchAll(paths?: string[]) {
+    if (this.waitForBulk()) return;
     const list = (paths ?? this.repos.map((r) => r.path)).filter((p) => this.summaries[p]?.ok !== false);
     if (!list.length) return;
     this.bulk = `Fetching ${list.length} ${list.length === 1 ? "repository" : "repositories"}…`;
@@ -279,8 +293,11 @@ class LibraryState {
         }
       }
     };
-    await Promise.all(Array.from({ length: Math.min(4, list.length) }, worker));
-    this.bulk = null;
+    try {
+      await Promise.all(Array.from({ length: Math.min(4, list.length) }, worker));
+    } finally {
+      this.bulk = null;
+    }
     const fetched = list.length - failed.length - noRemote;
     const plural = (n: number) => `${n} ${n === 1 ? "repository" : "repositories"}`;
     const skipped = noRemote ? ` ${plural(noRemote)} without a remote ${noRemote === 1 ? "was" : "were"} skipped.` : "";
@@ -345,6 +362,7 @@ class LibraryState {
 
   /** Pull each repository's current branch from its upstream, several at a time. */
   async pullAll(paths: string[], opts: { rebase: boolean; autostash: boolean; busy: Record<string, string> }) {
+    if (this.waitForBulk()) return;
     const list = this.tracking(paths, opts.busy);
     if (!list.length) return toasts.push("info", "None of these is on a branch with an upstream to pull from.");
     const pulled: string[] = [];
@@ -367,7 +385,14 @@ class LibraryState {
 
   /** Push each repository's current branch to its upstream, where it has commits to push. */
   async pushAll(paths: string[], opts: { busy: Record<string, string> }) {
-    await this.refreshSummaries(paths);
+    if (this.waitForBulk()) return;
+    // Taken now: checking what's ahead takes a moment.
+    this.bulk = "Pushing…";
+    try {
+      await this.refreshSummaries(paths);
+    } finally {
+      this.bulk = null;
+    }
     const list = this.tracking(paths, opts.busy).filter((p) => (this.summaries[p]?.ahead ?? 0) > 0);
     if (!list.length) return toasts.push("info", "Nothing to push: none of these has commits its upstream doesn't.");
     const pushed: string[] = [];

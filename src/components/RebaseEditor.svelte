@@ -24,7 +24,7 @@
       api.commitMessage(app.path, it.c.oid).then((info) => {
         it.full = info.body ? `${info.summary}\n\n${info.body}` : info.summary;
         if (it.action !== "reword") it.message = it.full;
-      });
+      }).catch(() => {});
     }
   });
 

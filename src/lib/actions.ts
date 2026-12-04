@@ -14,6 +14,18 @@ import { dialog, menu, toasts, type MenuItem } from "./ui.svelte";
 
 const P = () => app.path;
 
+/**
+ * Follow-ups to an operation (a dialog, the next step, a view to show)
+ * belong to the repository it ran in. Several repositories can be busy at
+ * once, so you may have switched tabs meanwhile: then this says what
+ * happened there, with a way back, and returns false.
+ */
+function stillIn(path: string, kind: "info" | "error" = "info", msg?: string): boolean {
+  if (P() === path) return true;
+  if (msg) toasts.push(kind, app.where(path, msg), { label: "Open", run: () => app.open(path) }, 12000);
+  return false;
+}
+
 function mergeMessage(m: MergeOutcome | undefined, source: string): string | null {
   if (!m) return null;
   switch (m.result) {
@@ -25,38 +37,44 @@ function mergeMessage(m: MergeOutcome | undefined, source: string): string | nul
   }
 }
 
-function afterMerge(m: { result?: string; conflicts: string[] } | undefined, what = "merge") {
+function afterMerge(m: { result?: string; conflicts: string[] } | undefined, what: string, path: string) {
   if (m?.result === "conflicts" || (m && what !== "merge" && m.conflicts.length)) {
-    app.view = "changes";
     const n = m.conflicts.length;
     const then = what === "rebase" ? "choose Continue" : "commit";
     // Expected (and often warned about first): a notice, not an error.
-    toasts.push("info", `The ${what} stopped on ${n} conflicted file${n === 1 ? ". Resolve it" : "s. Resolve them"}, then ${then}.`);
+    const msg = `The ${what} stopped on ${n} conflicted file${n === 1 ? ". Resolve it" : "s. Resolve them"}, then ${then}.`;
+    if (!stillIn(path, "info", msg)) return;
+    app.view = "changes";
+    toasts.push("info", msg);
   }
 }
 
 /** Cherry-pick a commit onto the current branch; a conflict stops it to be resolved. */
 export async function cherryPick(oid: string) {
   if (onHead(oid)) return toasts.push("info", `That commit is already on ${app.headBranch ?? "the current branch"}.`);
-  const r = await app.act("Cherry-picking", () => api.cherryPick(P(), oid), { success: (r) => (r.conflicts.length ? null : `Cherry-picked as ${r.short}.`) });
-  afterMerge(r, "cherry-pick");
+  const path = P();
+  const r = await app.act("Cherry-picking", (_c, at) => api.cherryPick(at!, oid), { success: (r) => (r.conflicts.length ? null : `Cherry-picked as ${r.short}.`) });
+  afterMerge(r, "cherry-pick", path);
 }
 
 export async function revertCommit(oid: string) {
-  const r = await app.act("Reverting", () => api.revert(P(), oid), { success: (r) => (r.conflicts.length ? null : `Reverted in ${r.short}.`) });
-  afterMerge(r, "revert");
+  const path = P();
+  const r = await app.act("Reverting", (_c, at) => api.revert(at!, oid), { success: (r) => (r.conflicts.length ? null : `Reverted in ${r.short}.`) });
+  afterMerge(r, "revert", path);
 }
 
 /** Carry on with a paused rebase (after resolving), skip its commit, or abort it. */
 export async function rebaseContinue() {
-  const r = await app.act("Continuing rebase", () => api.rebaseContinue(P()), { success: (r) => (r.result === "conflicts" ? null : "Rebase finished. Undo reverts all of it.") });
-  afterMerge(r, "rebase");
+  const path = P();
+  const r = await app.act("Continuing rebase", (_c, at) => api.rebaseContinue(at!), { success: (r) => (r.result === "conflicts" ? null : "Rebase finished. Undo reverts all of it.") });
+  afterMerge(r, "rebase", path);
 }
 export async function rebaseSkip() {
   const p = app.status?.pausedRebase;
   if (p && !(await dialog.confirm("Skip this commit?", `${p.commit} “${p.summary}” will be left out of the rebased branch.`, "Skip commit", true))) return;
-  const r = await app.act("Skipping commit", () => api.rebaseSkip(P()), { success: (r) => (r.result === "conflicts" ? null : "Rebase finished.") });
-  afterMerge(r, "rebase");
+  const path = P();
+  const r = await app.act("Skipping commit", (_c, at) => api.rebaseSkip(at!), { success: (r) => (r.result === "conflicts" ? null : "Rebase finished.") });
+  afterMerge(r, "rebase", path);
 }
 export async function rebaseAbort() {
   await app.act("Aborting rebase", () => api.rebaseAbort(P()), { success: "Rebase aborted. Everything is as it was." });
@@ -67,13 +85,13 @@ const validBranch = (v: string) =>
 
 // ------------------------------------------------------------------ remote
 
-export async function fetchAll(remote: string | null = null) {
-  const path = P();
+export async function fetchAll(remote: string | null = null, path = P()) {
   try {
-    const news = await app.run("Fetching", (c, at) => api.fetch(at!, remote, true, c));
+    const news = await app.run("Fetching", (c, at) => api.fetch(at!, remote, true, c), { path });
+    if (!news) return; // Busy with something else: nothing was fetched.
     app.noteFetched(path);
     library.clearFailure(path);
-    if (news) fetchNews(path, news, remote);
+    fetchNews(path, news, remote);
   } catch {
     // run() already showed the error.
   }
@@ -82,8 +100,8 @@ export async function fetchAll(remote: string | null = null) {
 /** After a fetch you asked for: what came in, on any branch (as Tower says it). */
 function fetchNews(path: string, news: BranchNews[], remote: string | null) {
   const text = newsText(news);
-  if (!text) return toasts.push("success", remote ? `Fetched ${remote}: nothing new.` : "Fetched: nothing new.");
-  toasts.push("success", `${text}.`, app.newsAction(path, news), 7000);
+  if (!text) return toasts.push("success", app.where(path, remote ? `Fetched ${remote}: nothing new.` : "Fetched: nothing new."));
+  toasts.push("success", app.where(path, `${text}.`), app.newsAction(path, news), 7000);
 }
 
 /**
@@ -101,6 +119,8 @@ export async function pull(opts: { from?: string; rebase?: boolean; autostash?: 
   const rebase = opts.rebase ?? app.settings.pullRebase;
   const autostash = opts.autostash ?? app.settings.pullAutostash;
   const into = app.headBranch ?? "HEAD";
+  const path = P();
+  const lfs = app.lfs?.used && app.lfs.installed;
   const r = await app.act(opts.from ? `Pulling ${opts.from}` : "Pulling", (c, at) => api.pull(at!, rebase, c, { from: opts.from, autostash }), {
     success: (r) => {
       if (r.result === "conflicts" || r.stash === "conflicted") return null;
@@ -110,52 +130,61 @@ export async function pull(opts: { from?: string; rebase?: boolean; autostash?: 
       return `Pulled ${r.from} into ${into}${how}.${back}`;
     },
   });
-  if (r) app.noteFetched(P());
+  if (r) app.noteFetched(path);
   // Make it the upstream once the pull has found it (not before: a typo'd
-  // or vanished branch shouldn't become one).
-  if (r && opts.track && opts.from && app.headBranch === into) {
+  // or vanished branch shouldn't become one). A pull doesn't switch branches,
+  // so `into` is still the one checked out there.
+  if (r && opts.track && opts.from && into !== "HEAD") {
     try {
-      await api.setUpstream(P(), into, opts.from);
-      await app.refresh();
+      await api.setUpstream(path, into, opts.from);
+      if (P() === path) await app.refresh();
     } catch (e) {
-      toasts.push("error", String(e));
+      toasts.push("error", app.where(path, String(e)));
     }
   }
-  if (r?.result === "conflicts") afterMerge({ result: "conflicts", conflicts: r.conflicts }, rebase ? "rebase" : "merge");
-  else if (r && r.result !== "up-to-date" && app.lfs?.used && app.lfs.installed) await app.act("Downloading LFS files", () => api.lfsPull(P()));
-  if (r) stashNotice(r);
+  if (r?.result === "conflicts") afterMerge({ result: "conflicts", conflicts: r.conflicts }, rebase ? "rebase" : "merge", path);
+  else if (r && r.result !== "up-to-date" && lfs) await app.act("Downloading LFS files", (_c, at) => api.lfsPull(at!), { path });
+  if (r) stashNotice(r, path);
   return !!r && r.result !== "conflicts";
 }
 
 /** What became of the changes a pull put aside. */
-function stashNotice(r: PullOutcome) {
+function stashNotice(r: PullOutcome, path: string) {
   const stashes = { label: "Show stashes", run: () => (app.view = "stashes") };
   if (r.stash === "kept") {
-    toasts.push("info", "Your uncommitted changes are waiting in the stash list. Apply them once the conflicts are resolved.", stashes, 12000);
+    const msg = "Your uncommitted changes are waiting in the stash list. Apply them once the conflicts are resolved.";
+    if (stillIn(path, "info", msg)) toasts.push("info", msg, stashes, 12000);
   } else if (r.stash === "conflicted") {
+    const msg = `Pulled ${r.from}, but putting your uncommitted changes back conflicted. The conflicts are marked in the files, and the changes are kept in the stash list too.`;
+    if (!stillIn(path, "info", msg)) return;
     app.view = "changes";
-    toasts.push("info", `Pulled ${r.from}, but putting your uncommitted changes back conflicted. The conflicts are marked in the files, and the changes are kept in the stash list too.`, stashes, 12000);
+    toasts.push("info", msg, stashes, 12000);
   }
 }
 
-/** Push; resolves to true when the branch ended up on the remote. */
-export async function push(branch?: string, remote?: string, forPullRequest = false): Promise<boolean> {
-  const target = branch ?? app.headBranch ?? undefined;
+/** Push; resolves to true when the branch ended up on the remote. `path`:
+ *  the repository (the open one unless a sync started elsewhere). */
+export async function push(branch?: string, remote?: string, forPullRequest = false, path = P()): Promise<boolean> {
+  const open = path === P();
+  const target = branch ?? (open ? app.headBranch : null) ?? undefined;
   // Publishing a branch for the first time: offer to open a pull request.
-  const first = !!target && !app.refs?.local.find((b) => b.name === target)?.upstream;
+  const first = open && !!target && !app.refs?.local.find((b) => b.name === target)?.upstream;
   const host = first && !forPullRequest ? hostFor(remote ?? remoteOf(target)) : null;
   try {
-    await app.run("Pushing", (c, at) => api.push(at!, { branch: target, remote }, c), {
+    const done = await app.run("Pushing", (c, at) => api.push(at!, { branch: target, remote }, c), {
       quiet: true,
+      path,
       success: (dest) => {
-        if (!host || !target) return `Pushed to ${dest}.`;
+        if (!host || !target || !stillIn(path)) return `Pushed to ${dest}.`;
         toasts.push("success", `Published ${target} to ${dest.split("/")[0]}.`, { label: `Create ${host.pr}`, run: () => createPullRequest(target) }, 10000);
         return null;
       },
     });
-    return true;
+    return done !== undefined;
   } catch (e) {
     const err = String(e);
+    // The choices below act on the open repository: elsewhere, just say so.
+    if (!err.startsWith("AUTH") && !stillIn(path, "error", err.replace(/^\w+_?\w*:/, ""))) return false;
     if (err.startsWith("REJECTED:")) {
       // Pulling brings commits into the checked-out branch only: for another
       // branch, fetch so its ahead/behind shows what's new, and leave it there.
@@ -170,10 +199,10 @@ export async function push(branch?: string, remote?: string, forPullRequest = fa
       });
       if (r.button === "confirm") {
         if (!here) {
-          await fetchAll();
+          await fetchAll(null, path);
           return false;
         }
-        return (await pull()) && app.headBranch === target ? push(target, remote, forPullRequest) : false;
+        return (await pull()) && P() === path && app.headBranch === target ? push(target, remote, forPullRequest) : false;
       }
       if (r.button === "force") return forcePush(target, remote);
     } else if (!err.startsWith("AUTH")) {
@@ -189,14 +218,16 @@ export async function push(branch?: string, remote?: string, forPullRequest = fa
  */
 export async function forcePush(branch?: string, remote?: string): Promise<boolean> {
   const target = branch ?? app.headBranch ?? undefined;
+  const path = P();
   try {
-    await app.run("Force pushing", (c, at) => api.push(at!, { branch: target, remote, force: true }, c), {
+    const done = await app.run("Force pushing", (c, at) => api.push(at!, { branch: target, remote, force: true }, c), {
       quiet: true,
       success: (d) => `Force pushed to ${d}.`,
     });
-    return true;
+    return done !== undefined;
   } catch (e) {
     const err = String(e);
+    if (!err.startsWith("AUTH") && !stillIn(path, "error", err.replace(/^\w+_?\w*:/, ""))) return false;
     if (err.startsWith("LEASE:")) {
       const r = await dialog.show({
         title: "Someone else pushed to this branch",
@@ -204,9 +235,10 @@ export async function forcePush(branch?: string, remote?: string): Promise<boole
         confirm: "Fetch",
         extra: [{ id: "overwrite", label: "Overwrite their commits", danger: true }],
       });
-      if (r.button === "confirm") await fetchAll();
+      if (r.button === "confirm") await fetchAll(null, path);
       if (r.button === "overwrite") {
         const ok = await app.act("Force pushing", (c, at) => api.push(at!, { branch: target, remote, force: true, lease: false }, c), {
+          path,
           success: (d) => `Force pushed to ${d}.`,
         });
         return ok !== undefined;
@@ -224,21 +256,25 @@ export async function forcePush(branch?: string, remote?: string): Promise<boole
  */
 export async function sync() {
   const st = app.status;
-  if (!app.headBranch) return toasts.push("info", "Check out a branch to sync it.");
+  const branch = app.headBranch;
+  if (!branch) return toasts.push("info", "Check out a branch to sync it.");
+  // Pull and push the repository it started in, even if you switch tabs.
+  const path = P();
   if (st?.upstream) {
-    const r = await app.act("Syncing: pulling", (c, at) => api.pull(at!, app.settings.pullRebase, c, { autostash: app.settings.pullAutostash }));
-    app.noteFetched(P());
+    const rebase = app.settings.pullRebase;
+    const r = await app.act("Syncing: pulling", (c, at) => api.pull(at!, rebase, c, { autostash: app.settings.pullAutostash }));
     if (r === undefined) return;
-    stashNotice(r);
-    if (r.result === "conflicts") return afterMerge({ result: "conflicts", conflicts: r.conflicts }, app.settings.pullRebase ? "rebase" : "merge");
+    app.noteFetched(path);
+    stashNotice(r, path);
+    if (r.result === "conflicts") return afterMerge({ result: "conflicts", conflicts: r.conflicts }, rebase ? "rebase" : "merge", path);
     if (r.stash === "conflicted") return;
-    await app.refresh();
-    if (!app.status?.ahead) {
+    const after = await api.status(path).catch(() => null);
+    if (after && !after.ahead) {
       const how = r.result === "fast-forward" ? " (fast-forward)" : r.result === "rebased" ? " with rebase" : "";
-      return toasts.push("success", r.result === "up-to-date" ? `${app.headBranch} is in sync with ${r.from}.` : `Pulled ${r.from} into ${app.headBranch}${how}. Nothing to push.`);
+      return toasts.push("success", app.where(path, r.result === "up-to-date" ? `${branch} is in sync with ${r.from}.` : `Pulled ${r.from} into ${branch}${how}. Nothing to push.`));
     }
   }
-  await push();
+  await push(branch, undefined, false, path);
 }
 
 // ---------------------------------------------------------------- branches
@@ -248,14 +284,17 @@ export async function checkout(name: string) {
 }
 
 export async function checkoutRemote(fullName: string, localName?: string) {
+  const path = P();
   try {
-    await app.run(`Checking out ${fullName}`, () => api.checkoutRemote(P(), fullName, localName), { quiet: true, success: (n) => `Switched to ${n}, tracking ${fullName}.` });
+    await app.run(`Checking out ${fullName}`, (_c, at) => api.checkoutRemote(at!, fullName, localName), { quiet: true, success: (n) => `Switched to ${n}, tracking ${fullName}.` });
   } catch (e) {
     const err = String(e);
     if (!err.startsWith("EXISTS:")) {
-      if (!err.startsWith("AUTH")) toasts.push("error", err.replace(/^\w+_?\w*:/, ""));
+      if (!err.startsWith("AUTH")) toasts.push("error", app.where(path, err.replace(/^\w+_?\w*:/, "")));
       return;
     }
+    // Choosing another name needs that repository's branches.
+    if (!stillIn(path, "error", err.slice("EXISTS:".length))) return;
     // A local branch of that name is something else: check it out under another name.
     const taken = new Set(app.refs?.local.map((b) => b.name) ?? []);
     const rb = app.refs?.remotes.flatMap((r) => r.branches.map((b) => ({ remote: r.name, name: b.name, fullName: b.fullName }))).find((b) => b.fullName === fullName);
@@ -386,33 +425,39 @@ async function warnConflicts(source: string, target: string, what: "merge" | "re
 
 export async function mergeInto(source: string, target: string) {
   const here = app.headBranch;
+  const path = P();
   if (!(await warnConflicts(source, target, "merge"))) return;
-  const m = await app.act(`Merging ${source}`, () => (target === here ? api.merge(P(), source) : api.mergeInto(P(), source, target)), {
+  const m = await app.act(`Merging ${source}`, (_c, at) => (target === here ? api.merge(at!, source) : api.mergeInto(at!, source, target)), {
     success: (m) => mergeMessage(m, source),
   });
-  afterMerge(m);
+  afterMerge(m, "merge", path);
 }
 
 /** Squash merge: the branch's changes staged as one, to commit (as in Tower). */
 export async function squashInto(source: string, target: string) {
+  const path = P();
   if (!(await warnConflicts(source, target, "merge"))) return;
-  const m = await app.act(`Squashing ${source}`, () => api.squashMerge(P(), source, target), {
+  const m = await app.act(`Squashing ${source}`, (_c, at) => api.squashMerge(at!, source, target), {
     success: (m) => (m.result === "up-to-date" ? `${target} already has everything in ${source}.` : null),
   });
   if (m?.result === "squashed") {
-    app.view = "changes";
-    toasts.push("success", `${source}'s changes are staged as one. Check the message, then commit.`);
+    const msg = `${source}'s changes are staged as one. Check the message, then commit.`;
+    if (stillIn(path, "info", msg)) {
+      app.view = "changes";
+      toasts.push("success", msg);
+    }
   }
-  afterMerge(m, "squash merge");
+  afterMerge(m, "squash merge", path);
 }
 
 export async function rebaseOnto(branch: string, onto: string) {
   const here = app.headBranch;
+  const path = P();
   if (!(await warnConflicts(onto, branch, "rebase"))) return;
-  const r = await app.act(`Rebasing ${branch}`, () => (branch === here ? api.rebase(P(), onto) : api.rebaseBranch(P(), branch, onto)), {
+  const r = await app.act(`Rebasing ${branch}`, (_c, at) => (branch === here ? api.rebase(at!, onto) : api.rebaseBranch(at!, branch, onto)), {
     success: (r) => (r.result === "conflicts" ? null : r.result === "up-to-date" ? `${branch} already contains ${onto}.` : `Rebased ${branch} onto ${onto}.`),
   });
-  afterMerge(r, "rebase");
+  afterMerge(r, "rebase", path);
 }
 
 /** Stacked-branch items for a branch's menu (from the sidebar's stack list). */
@@ -806,8 +851,9 @@ export async function rewrite(label: string, edit: (steps: Step[]) => Step[] | n
   if (!edited) return;
   steps = edited;
   if (!(await confirmRewritePushed(touched))) return;
-  const r = await app.act(label, () => api.interactiveRebase(P(), base, steps, label), { success: (r) => (r.result === "conflicts" ? null : done ?? `${label}: done.`) });
-  afterMerge(r, "rebase");
+  const path = P();
+  const r = await app.act(label, (_c, at) => api.interactiveRebase(at!, base, steps, label), { success: (r) => (r.result === "conflicts" ? null : done ?? `${label}: done.`) });
+  afterMerge(r, "rebase", path);
 }
 
 export async function reword(c: CommitRow) {
@@ -1268,12 +1314,15 @@ export async function flowFinish(branch: string) {
     confirm: "Finish",
   });
   if (r.button !== "confirm") return;
-  const out = await app.act(`Finishing ${branch}`, () => api.flowFinish(P(), branch, tagged ? String(r.values.tag ?? "") : null, !!r.values.keep), {
+  const path = P();
+  const out = await app.act(`Finishing ${branch}`, (_c, at) => api.flowFinish(at!, branch, tagged ? String(r.values.tag ?? "") : null, !!r.values.keep), {
     success: (o) => (o.result === "finished" ? `Finished ${branch}${o.tag ? `, tagged ${o.tag}` : ""}.` : null),
   });
   if (out?.result === "conflicts") {
+    const msg = `Merging into ${out.mergingInto} stopped on ${out.conflicts.length} conflicted file${out.conflicts.length === 1 ? ". Resolve it" : "s. Resolve them"} and commit, then finish ${branch} again.`;
+    if (!stillIn(path, "error", msg)) return;
     app.view = "changes";
-    toasts.push("error", `Merging into ${out.mergingInto} stopped on ${out.conflicts.length} conflicted file${out.conflicts.length === 1 ? ". Resolve it" : "s. Resolve them"} and commit, then finish ${branch} again.`);
+    toasts.push("error", msg);
   }
 }
 

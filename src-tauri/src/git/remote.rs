@@ -212,9 +212,16 @@ fn is_lock_error(e: &git2::Error) -> bool {
     e.code() == git2::ErrorCode::Locked || e.message().contains("Failed to lock file") || e.message().contains(".lock' for writing")
 }
 
+/// A dropped or timed-out connection, worth one more try. Not a refused
+/// sign-in, a bad certificate or a missing repository: those won't change.
 fn is_transient(e: &git2::Error) -> bool {
-    matches!(e.class(), git2::ErrorClass::Net | git2::ErrorClass::Os | git2::ErrorClass::Ssl)
-        || ["timed out", "connection reset", "early EOF", "unexpected disconnect", "broken pipe"].iter().any(|m| e.message().to_lowercase().contains(m))
+    let m = e.message().to_lowercase();
+    if e.code() == git2::ErrorCode::Auth || m.contains("auth") || m.contains("certificate") || m.contains("status code: 4") {
+        return false;
+    }
+    ["timed out", "connection reset", "early eof", "unexpected disconnect", "broken pipe", "connection was reset", "transfer closed"]
+        .iter()
+        .any(|p| m.contains(p))
 }
 
 /// Still locked after waiting: most likely a Git program that crashed left
@@ -672,15 +679,19 @@ pub fn push_tag(repo_path: &str, tag: &str, remote: &str, creds: Option<Creds>, 
     if repo.find_reference(&format!("refs/tags/{tag}")).is_err() {
         return err(format!("There's no tag called '{tag}'."));
     }
+    let lock = repo_lock(&repo);
+    let _turn = hold(&lock);
     push_refspecs(&repo, remote, &[format!("refs/tags/{tag}:refs/tags/{tag}")], creds, progress)
 }
 
 pub fn delete_remote_branch(repo_path: &str, full_name: &str, creds: Option<Creds>, progress: Progress) -> Result<()> {
     let repo = open(repo_path)?;
-    let (remote, name) = full_name
-        .split_once('/')
-        .ok_or_else(|| Error::Msg(format!("'{full_name}' isn't a remote branch name.")))?;
-    push_refspecs(&repo, remote, &[format!(":refs/heads/{name}")], creds, progress)?;
+    // By the repository's remotes: a remote's name can have a slash in it too.
+    let (remote, name) = split_remote_branch(&repo, full_name)
+        .ok_or_else(|| Error::Msg(format!("'{full_name}' isn't a branch of one of this repository's remotes.")))?;
+    let lock = repo_lock(&repo);
+    let _turn = hold(&lock);
+    push_refspecs(&repo, &remote, &[format!(":refs/heads/{name}")], creds, progress)?;
     // libgit2 doesn't always drop the tracking ref after a delete push.
     if let Ok(mut r) = repo.find_reference(&format!("refs/remotes/{full_name}")) {
         let _ = r.delete();
