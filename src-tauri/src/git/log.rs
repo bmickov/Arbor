@@ -1,7 +1,7 @@
 //! Commit history with a lane-based graph, commit details and file history.
 
 use super::{oid, open, short, Result};
-use git2::{DiffFindOptions, Oid, Repository, Sort};
+use git2::{DiffFindOptions, Oid, Repository};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -464,84 +464,233 @@ pub struct FileHistoryEntry {
 /// Commits on HEAD that changed `path`, newest first, following renames.
 pub fn file_history(repo_path: &str, path: &str, limit: usize) -> Result<Vec<FileHistoryEntry>> {
     let repo = super::open_for_reading(repo_path)?;
-    let mut walk = repo.revwalk()?;
-    // Topological: commits made in the same second (a rebase makes many)
-    // have no date order. Finding every change to a file walks the whole
-    // history anyway, so the full walk this needs costs little extra.
-    walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
-    if walk.push_head().is_err() {
+    let Ok(head) = repo.head().and_then(|h| h.peel_to_commit()) else {
         return Ok(vec![]);
-    }
+    };
+    // By date, as it comes (see DateWalk). Each commit still comes after
+    // its children: it's only reached through them.
+    let mut walk = DateWalk::new(&repo);
+    walk.push(head.id());
     let labels = ref_labels(&repo)?;
-    let ids: Vec<Oid> = walk.collect::<std::result::Result<_, _>>()?;
-    let mut current = path.to_string();
-    let mut trail = PathTrail::new(&repo, &current);
+    // Every name the file has had, newest first, worked out meanwhile on
+    // another thread. All are known before any is used: a branch from
+    // before a rename can be merged after it, so commits with the old name
+    // and the new one come in any order.
+    let older = OlderNames::start(repo_path, path);
+    let mut names: Option<Vec<String>> = None;
+    let mut trails: Vec<PathTrail> = vec![];
     let mut out = vec![];
-    let (mut batch, mut batch_from): (Vec<Lookup>, usize) = (vec![], 0);
-    for (k, &id) in ids.iter().enumerate() {
-        // The path's ids in each commit and its parents, worked out a batch
-        // at a time on several threads (reading trees is most of the work).
-        // After a rename the older path is looked up here, as it comes.
-        let look = if current == path {
-            if !(batch_from..batch_from + batch.len()).contains(&k) {
-                batch_from = k;
-                batch = lookups(repo_path, &ids[k..ids.len().min(k + LOOKUP_BATCH)], path, false)?;
-            }
-            std::mem::take(&mut batch[k - batch_from])
-        } else {
-            lookup(&repo, &mut trail, id, false)?
-        };
-        let Some(entry) = look.entry else { continue };
-        // Unchanged from the first parent; or a merge that took the file as
-        // it was on another parent (as git log shows it: the change is on
-        // that side).
-        if look.parents.contains(&Some(entry)) {
-            continue;
-        }
-        let c = repo.find_commit(id)?;
-        let parent_entry = look.parents.first().copied().flatten();
-        let author = c.author();
-        out.push(FileHistoryEntry {
-            commit: CommitRow {
-                oid: id.to_string(),
-                short: short(id),
-                summary: super::summary(&c),
-                author: author.name().unwrap_or("").to_string(),
-                email: author.email().unwrap_or("").to_string(),
-                time: author.when().seconds(),
-                parents: c.parent_ids().map(|p| p.to_string()).collect(),
-                refs: labels.get(&id).cloned().unwrap_or_default(),
-                graph: GraphRow { col: 0, color: 0, width: 1, segs: vec![] },
-            },
-            path: current.clone(),
-        });
-        if out.len() >= limit {
+    let mut chunk = 2048;
+    loop {
+        let ids: Vec<Oid> = walk
+            .by_ref()
+            .take(chunk)
+            .map(|c| c.map(|c| c.id()))
+            .collect::<Result<_>>()?;
+        if ids.is_empty() {
             break;
         }
-        // Added here: was it renamed from somewhere?
-        if parent_entry.is_none() {
-            if let Ok(p) = c.parent(0) {
-                let mut d = super::diff::diff_trees(&repo, Some(&p.tree()?), &c.tree()?, &mut git2::DiffOptions::new())?;
-                let mut f = DiffFindOptions::new();
-                f.renames(true);
-                d.find_similar(Some(&mut f))?;
-                let renamed_from = d.deltas().find_map(|delta| {
-                    let np = delta.new_file().path()?.to_string_lossy().to_string();
-                    (delta.status() == git2::Delta::Renamed && np == current)
-                        .then(|| delta.old_file().path().map(|p| p.to_string_lossy().to_string()))
-                        .flatten()
-                });
-                // Not renamed: keep going all the same. The file may have
-                // been deleted and added again, and commits on a branch
-                // merged later come after this in the walk.
-                if let Some(old) = renamed_from {
-                    current = old;
-                    trail = PathTrail::new(&repo, &current);
+        chunk = LOOKUP_BATCH;
+        // The path's ids in each commit and its parents, a batch at a time
+        // on several threads (reading trees is most of the work).
+        let batch = lookups(repo_path, &ids, path, false)?;
+        for (&id, mut look) in ids.iter().zip(batch) {
+            let mut name = 0;
+            // Not there by its name now: by an older one?
+            if look.entry.is_none() {
+                let names = match &names {
+                    Some(n) => n,
+                    None => {
+                        let n = older.wait()?;
+                        trails = n.iter().map(|n| PathTrail::new(&repo, n)).collect();
+                        names.insert(n)
+                    }
+                };
+                for (i, trail) in trails.iter_mut().enumerate().take(names.len()).skip(1) {
+                    let l = lookup(&repo, trail, id, false)?;
+                    if l.entry.is_some() {
+                        (look, name) = (l, i);
+                        break;
+                    }
                 }
+            }
+            let Some(entry) = look.entry else { continue };
+            // Unchanged from the first parent; or a merge that took the file
+            // as it was on another parent (as git log shows it: the change is
+            // on that side).
+            if look.parents.contains(&Some(entry)) {
+                continue;
+            }
+            let c = repo.find_commit(id)?;
+            // A parent without it by this name may have it by another: a
+            // merge that took it as it was from a branch made before a
+            // rename changed nothing.
+            if look.parents.contains(&None) && c.parent_count() > 1 {
+                if names.is_none() {
+                    let n = older.wait()?;
+                    trails = n.iter().map(|n| PathTrail::new(&repo, n)).collect();
+                    names = Some(n);
+                }
+                let mut same = false;
+                for (p, had) in c.parent_ids().zip(&look.parents) {
+                    if had.is_none() {
+                        let tree = repo.find_commit(p)?.tree_id();
+                        for (i, trail) in trails.iter_mut().enumerate() {
+                            same |= i != name && trail.id_in(tree)? == Some(entry);
+                        }
+                    }
+                }
+                if same {
+                    continue;
+                }
+            }
+            let author = c.author();
+            out.push(FileHistoryEntry {
+                commit: CommitRow {
+                    oid: id.to_string(),
+                    short: short(id),
+                    summary: super::summary(&c),
+                    author: author.name().unwrap_or("").to_string(),
+                    email: author.email().unwrap_or("").to_string(),
+                    time: author.when().seconds(),
+                    parents: c.parent_ids().map(|p| p.to_string()).collect(),
+                    refs: labels.get(&id).cloned().unwrap_or_default(),
+                    graph: GraphRow {
+                        col: 0,
+                        color: 0,
+                        width: 1,
+                        segs: vec![],
+                    },
+                },
+                path: if name == 0 {
+                    path.to_string()
+                } else {
+                    names.as_ref().map_or(path, |n| &n[name]).to_string()
+                },
+            });
+            if out.len() >= limit {
+                return Ok(out);
             }
         }
     }
     Ok(out)
+}
+
+/// `name_chain` on its own thread, stopped if it's no longer wanted.
+struct OlderNames {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: std::sync::mpsc::Receiver<Result<Vec<String>>>,
+}
+
+impl OlderNames {
+    fn start(repo_path: &str, path: &str) -> Self {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (repo_path, path, quit) = (repo_path.to_string(), path.to_string(), stop.clone());
+        std::thread::spawn(move || {
+            let names = super::open_for_reading(&repo_path)
+                .and_then(|repo| name_chain(&repo, &path, &quit));
+            let _ = tx.send(names);
+        });
+        OlderNames { stop, rx }
+    }
+
+    fn wait(&self) -> Result<Vec<String>> {
+        self.rx
+            .recv()
+            .map_err(|_| super::Error::Msg("Reading the history failed.".into()))?
+    }
+}
+
+impl Drop for OlderNames {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The names a file has had, newest first, from the renames along HEAD's
+/// first parents (where a project's renames are made or merged).
+fn name_chain(
+    repo: &Repository,
+    path: &str,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<String>> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut names = vec![path.to_string()];
+    let Ok(head) = repo.head().and_then(|h| h.peel_to_commit()) else {
+        return Ok(names);
+    };
+    // The first-parent line, oldest last: cheap to list. Reading a tree for
+    // every one of them isn't, so where each name first appears on it is
+    // found by halving.
+    let mut line = vec![(head.id(), head.tree_id())];
+    let mut c = head;
+    while let Some(p) = c.parent_ids().next() {
+        if line.len() % 4096 == 0 && stop.load(Relaxed) {
+            return Ok(names);
+        }
+        c = repo.find_commit(p)?;
+        line.push((c.id(), c.tree_id()));
+    }
+    let mut from = 0;
+    loop {
+        let mut trail = PathTrail::new(repo, names.last().unwrap());
+        if trail.id_in(line[from].1)?.is_none() {
+            break;
+        }
+        // The oldest commit, from `from` on, that has it (taking it to be
+        // there all along until then).
+        let (mut has, mut lacks) = (from, line.len());
+        while lacks - has > 1 {
+            let mid = has + (lacks - has) / 2;
+            if trail.id_in(line[mid].1)?.is_some() {
+                has = mid;
+            } else {
+                lacks = mid;
+            }
+        }
+        if lacks == line.len() || stop.load(Relaxed) {
+            break;
+        }
+        // Added there: renamed from somewhere? If not, it was made there and
+        // there's nothing older to name. (Had it been deleted and made again
+        // earlier still, the walk finds that by this same name.)
+        let Some(old) = renamed_from(repo, &repo.find_commit(line[has].0)?, names.last().unwrap())?
+        else {
+            break;
+        };
+        if names.contains(&old) || names.len() > 50 {
+            break;
+        }
+        names.push(old);
+        from = lacks;
+    }
+    Ok(names)
+}
+
+/// The path `path` had in the first parent, if this commit renamed it there.
+fn renamed_from(repo: &Repository, c: &git2::Commit, path: &str) -> Result<Option<String>> {
+    let Ok(p) = c.parent(0) else { return Ok(None) };
+    let mut d = super::diff::diff_trees(
+        repo,
+        Some(&p.tree()?),
+        &c.tree()?,
+        &mut git2::DiffOptions::new(),
+    )?;
+    let mut f = DiffFindOptions::new();
+    f.renames(true);
+    d.find_similar(Some(&mut f))?;
+    Ok(d.deltas().find_map(|delta| {
+        let np = delta.new_file().path()?.to_string_lossy().to_string();
+        (delta.status() == git2::Delta::Renamed && np == path)
+            .then(|| {
+                delta
+                    .old_file()
+                    .path()
+                    .map(|p| p.to_string_lossy().to_string())
+            })
+            .flatten()
+    }))
 }
 
 /// A path's id in a commit (None: not there) and in each of its parents.
@@ -600,6 +749,7 @@ fn lookups(repo_path: &str, ids: &[Oid], path: &str, always: bool) -> Result<Vec
 /// read once, rather than twice per commit.
 struct PathTrail<'r> {
     repo: &'r Repository,
+    odb: Option<git2::Odb<'r>>,
     parts: Vec<String>,
     /// (folder id, depth) → the next entry along the path: its id and
     /// whether it's a folder.
@@ -608,7 +758,16 @@ struct PathTrail<'r> {
 
 impl<'r> PathTrail<'r> {
     fn new(repo: &'r Repository, path: &str) -> Self {
-        PathTrail { repo, parts: path.split('/').filter(|s| !s.is_empty()).map(str::to_string).collect(), memo: HashMap::new() }
+        PathTrail {
+            repo,
+            odb: repo.odb().ok(),
+            parts: path
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect(),
+            memo: HashMap::new(),
+        }
     }
 
     /// The id of the path's file or folder in the tree `root` (None: not there).
@@ -618,8 +777,21 @@ impl<'r> PathTrail<'r> {
             let next = match self.memo.get(&(id, i)) {
                 Some(v) => *v,
                 None => {
-                    let tree = self.repo.find_tree(id)?;
-                    let v = tree.get_name(&self.parts[i]).map(|e| (e.id(), e.kind() == Some(git2::ObjectType::Tree)));
+                    // Found in the tree's raw bytes: a folder of hundreds of
+                    // files needn't all be parsed to find one name.
+                    let raw = self
+                        .odb
+                        .as_ref()
+                        .and_then(|o| o.read(id).ok())
+                        .and_then(|o| find_in_raw_tree(o.data(), self.parts[i].as_bytes()));
+                    let v = match raw {
+                        Some(found) => found,
+                        None => {
+                            let tree = self.repo.find_tree(id)?;
+                            tree.get_name(&self.parts[i])
+                                .map(|e| (e.id(), e.kind() == Some(git2::ObjectType::Tree)))
+                        }
+                    };
                     self.memo.insert((id, i), v);
                     v
                 }
@@ -633,6 +805,24 @@ impl<'r> PathTrail<'r> {
         }
         Ok(Some(id))
     }
+}
+
+/// An entry of a tree object's raw data ("<mode> <name>", a NUL, a 20-byte id, after
+/// one another): its id and whether it's a folder. Outer None: not a tree as
+/// expected (a SHA-256 repository, say), so the caller asks libgit2.
+fn find_in_raw_tree(data: &[u8], name: &[u8]) -> Option<Option<(Oid, bool)>> {
+    let mut i = 0;
+    while i < data.len() {
+        let sp = i + data[i..].iter().position(|&b| b == b' ')?;
+        let nul = sp + 1 + data[sp + 1..].iter().position(|&b| b == 0)?;
+        let id = data.get(nul + 1..nul + 21)?;
+        if &data[sp + 1..nul] == name {
+            // Folders are mode 40000; 160000 is a submodule.
+            return Some(Some((Oid::from_bytes(id).ok()?, &data[i..sp] == b"40000")));
+        }
+        i = nul + 21;
+    }
+    Some(None)
 }
 
 // ---- Searching the whole history ----
@@ -685,24 +875,16 @@ fn occurrences(repo: &Repository, id: Oid, needle: &[u8]) -> usize {
 
 pub fn search(repo_path: &str, scope: &str, f: &LogFilter, limit: usize) -> Result<SearchResult> {
     let repo = super::open_for_reading(repo_path)?;
-    let mut walk = repo.revwalk()?;
-    walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
+    // Newest first, read as it goes (see DateWalk): the first matches come
+    // without sorting the whole history first.
+    let mut walk = DateWalk::new(&repo);
     match scope {
-        "all" => {
-            let _ = walk.push_head();
-            walk.push_glob("refs/heads")?;
-            walk.push_glob("refs/remotes")?;
-            walk.push_glob("refs/tags")?;
-        }
-        "head" => {
-            if walk.push_head().is_err() {
-                return Ok(SearchResult { rows: vec![], scanned: 0, more: false });
-            }
-        }
-        other => {
-            let id = super::branches::resolve(&repo, other)?;
-            walk.push(id)?;
-        }
+        "all" => walk.push_all()?,
+        "head" => match repo.head().ok().and_then(|h| h.target()) {
+            Some(id) => walk.push(id),
+            None => return Ok(SearchResult { rows: vec![], scanned: 0, more: false }),
+        },
+        other => walk.push(super::branches::resolve(&repo, other)?),
     }
     let text = nonempty(&f.text).map(str::to_lowercase);
     let author = nonempty(&f.author).map(str::to_lowercase);
@@ -716,96 +898,101 @@ pub fn search(repo_path: &str, scope: &str, f: &LogFilter, limit: usize) -> Resu
     // Only a path (or changed text) to look for: look it up in every commit,
     // a batch at a time on several threads, as for a file's history.
     let ahead = plain.filter(|_| text.is_none() && author.is_none());
-    let ids: Vec<Oid> = walk.collect::<std::result::Result<_, _>>()?;
-    let (mut batch, mut batch_from): (Vec<Lookup>, usize) = (vec![], 0);
     // Searching inside changes is slow on huge histories; give up after a while.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let mut rows = vec![];
     let mut scanned = 0;
     let mut more = false;
-    for (k, &id) in ids.iter().enumerate() {
-        if rows.len() >= limit || std::time::Instant::now() > deadline {
-            more = true;
+    let mut chunk = 2048;
+    'walk: loop {
+        let ids: Vec<Oid> = walk.by_ref().take(chunk).map(|c| c.map(|c| c.id())).collect::<Result<_>>()?;
+        if ids.is_empty() {
             break;
         }
-        scanned += 1;
-        let changed = match ahead {
-            Some(p) => {
-                if !(batch_from..batch_from + batch.len()).contains(&k) {
-                    batch_from = k;
-                    batch = lookups(repo_path, &ids[k..ids.len().min(k + LOOKUP_BATCH)], p, true)?;
-                }
-                let l = &batch[k - batch_from];
-                if l.entry == l.parents.first().copied().flatten() {
-                    continue;
-                }
-                true
-            }
-            None => false,
+        chunk = LOOKUP_BATCH;
+        let batch = match ahead {
+            Some(p) => lookups(repo_path, &ids, p, true)?,
+            None => vec![],
         };
-        let c = repo.find_commit(id)?;
-        let a = c.author();
-        let when = a.when().seconds();
-        if f.since.is_some_and(|s| when < s) || f.until.is_some_and(|u| when > u) {
-            continue;
-        }
-        let name = a.name().unwrap_or("");
-        let email = a.email().unwrap_or("");
-        if let Some(au) = &author {
-            if !name.to_lowercase().contains(au) && !email.to_lowercase().contains(au) {
+        for (k, &id) in ids.iter().enumerate() {
+            if rows.len() >= limit || std::time::Instant::now() > deadline {
+                more = true;
+                break 'walk;
+            }
+            scanned += 1;
+            let changed = match batch.get(k) {
+                Some(l) => {
+                    if l.entry == l.parents.first().copied().flatten() {
+                        continue;
+                    }
+                    true
+                }
+                None => false,
+            };
+            let c = repo.find_commit(id)?;
+            let a = c.author();
+            let when = a.when().seconds();
+            if f.since.is_some_and(|s| when < s) || f.until.is_some_and(|u| when > u) {
                 continue;
             }
-        }
-        if let Some(t) = &text {
-            let msg = c.message().unwrap_or("").to_lowercase();
-            if !msg.contains(t) && !name.to_lowercase().contains(t) && !id.to_string().starts_with(t.as_str()) {
-                continue;
-            }
-        }
-        if path.is_some() || contains.is_some() {
-            // A plain path (no wildcards; a file or a folder) is settled by
-            // comparing its id with the parent's: equal means unchanged,
-            // different means changed. That's all a search by path needs.
-            if changed && contains.is_none() {
-                push_row(&mut rows, &c, &labels);
-                continue;
-            }
-            if let Some(t) = trail.as_mut().filter(|_| !changed) {
-                let mine = t.id_in(c.tree_id())?;
-                let theirs = match c.parent(0) {
-                    Ok(p) => t.id_in(p.tree_id())?,
-                    Err(_) => None,
-                };
-                if mine == theirs {
+            let name = a.name().unwrap_or("");
+            let email = a.email().unwrap_or("");
+            if let Some(au) = &author {
+                if !name.to_lowercase().contains(au) && !email.to_lowercase().contains(au) {
                     continue;
                 }
-                if contains.is_none() {
+            }
+            if let Some(t) = &text {
+                let msg = c.message().unwrap_or("").to_lowercase();
+                if !msg.contains(t) && !name.to_lowercase().contains(t) && !id.to_string().starts_with(t.as_str()) {
+                    continue;
+                }
+            }
+            if path.is_some() || contains.is_some() {
+                // A plain path (no wildcards; a file or a folder) is settled by
+                // comparing its id with the parent's: equal means unchanged,
+                // different means changed. That's all a search by path needs.
+                if changed && contains.is_none() {
                     push_row(&mut rows, &c, &labels);
                     continue;
                 }
-            }
-            let tree = c.tree()?;
-            let parent = c.parent(0).ok().map(|p| p.tree()).transpose()?;
-            let mut opts = git2::DiffOptions::new();
-            if let Some(p) = &path {
-                opts.pathspec(p);
-            }
-            let diff = if path.is_some() {
-                repo.diff_tree_to_tree(parent.as_ref(), Some(&tree), Some(&mut opts))?
-            } else {
-                super::diff::diff_trees(&repo, parent.as_ref(), &tree, &mut opts)?
-            };
-            if diff.deltas().len() == 0 {
-                continue;
-            }
-            if let Some(needle) = &contains {
-                let hit = diff.deltas().any(|d| occurrences(&repo, d.old_file().id(), needle) != occurrences(&repo, d.new_file().id(), needle));
-                if !hit {
+                if let Some(t) = trail.as_mut().filter(|_| !changed) {
+                    let mine = t.id_in(c.tree_id())?;
+                    let theirs = match c.parent(0) {
+                        Ok(p) => t.id_in(p.tree_id())?,
+                        Err(_) => None,
+                    };
+                    if mine == theirs {
+                        continue;
+                    }
+                    if contains.is_none() {
+                        push_row(&mut rows, &c, &labels);
+                        continue;
+                    }
+                }
+                let tree = c.tree()?;
+                let parent = c.parent(0).ok().map(|p| p.tree()).transpose()?;
+                let mut opts = git2::DiffOptions::new();
+                if let Some(p) = &path {
+                    opts.pathspec(p);
+                }
+                let diff = if path.is_some() {
+                    repo.diff_tree_to_tree(parent.as_ref(), Some(&tree), Some(&mut opts))?
+                } else {
+                    super::diff::diff_trees(&repo, parent.as_ref(), &tree, &mut opts)?
+                };
+                if diff.deltas().len() == 0 {
                     continue;
                 }
+                if let Some(needle) = &contains {
+                    let hit = diff.deltas().any(|d| occurrences(&repo, d.old_file().id(), needle) != occurrences(&repo, d.new_file().id(), needle));
+                    if !hit {
+                        continue;
+                    }
+                }
             }
+            push_row(&mut rows, &c, &labels);
         }
-        push_row(&mut rows, &c, &labels);
     }
     Ok(SearchResult { rows, scanned, more })
 }

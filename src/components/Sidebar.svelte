@@ -82,7 +82,8 @@
   const st = $derived(app.status);
   const refs = $derived(app.refs);
   const changeCount = $derived((st?.staged.length ?? 0) + (st?.unstaged.length ?? 0) + (st?.conflicted.length ?? 0));
-  const match = (s: string) => !filter || s.toLowerCase().includes(filter.toLowerCase());
+  const lowFilter = $derived(filter.toLowerCase());
+  const match = (s: string) => !filter || s.toLowerCase().includes(lowFilter);
   const locals = $derived((refs?.local ?? []).filter((b) => match(b.name)));
 
   // Pinned branches (local or remote) at the top.

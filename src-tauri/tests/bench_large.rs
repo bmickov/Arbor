@@ -22,7 +22,11 @@ fn bench() {
     let p = p.as_str();
     let ds = || git::diff::DiffSettings { context: None, ignore_whitespace: None, max_lines: Some(3000) };
     let head = git::status::status(p).unwrap().head.unwrap();
-    let file = git::tree::tracked_files(p).unwrap()[12345].clone();
+    let files = git::tree::tracked_files(p).unwrap();
+    let file = std::env::var("ARBOR_BENCH_FILE").unwrap_or_else(|_| files[files.len().min(12346) - 1].clone());
+    // Two branches to compare: ARBOR_BENCH_COMPARE="base other", else main and a topic branch.
+    let cmp = std::env::var("ARBOR_BENCH_COMPARE").unwrap_or_else(|_| "main feature/topic-001".into());
+    let (base, other) = cmp.split_once(' ').unwrap();
     time("status (refresh)", || git::status::status(p));
     time("refs (refresh)", || git::branches::refs(p));
     time("stash list (refresh)", || git::stash::list(p));
@@ -33,15 +37,23 @@ fn bench() {
     time("commit_info", || git::log::commit_info(p, &head));
     time("commit_files", || git::diff::commit_files(p, &head));
     time("file_history 300", || git::log::file_history(p, &file, 300));
+    time("file_history all", || git::log::file_history(p, &file, 100_000));
     // Same commits as git finds (several threads look paths up).
-    for f in [&file, &git::tree::tracked_files(p).unwrap()[3]] {
+    for f in [&file, &files[3]] {
         let ours: Vec<String> = git::log::file_history(p, f, 100_000).unwrap().into_iter().map(|e| e.commit.oid).collect();
-        let out = std::process::Command::new("git").args(["-C", p, "log", "--format=%H", "--", f]).output().unwrap();
+        // Renames are followed, as with --follow. Arbor finds every commit git
+        // does, and more: --follow loses some on branches merged after a rename.
+        let out = std::process::Command::new("git").args(["-C", p, "log", "--follow", "--format=%H", "--", f]).output().unwrap();
         let theirs: Vec<String> = String::from_utf8(out.stdout).unwrap().lines().map(str::to_string).collect();
         let (mut a, mut b) = (ours.clone(), theirs.clone());
         a.sort();
         b.sort();
-        assert_eq!(a, b, "{f}");
+        let missing: Vec<_> = b.iter().filter(|x| a.binary_search(x).is_err()).collect();
+        assert!(missing.is_empty(), "{f}: git finds {missing:?}");
+        if a != b {
+            println!("file history of {f}: {} commits, all {} git finds and more", a.len(), b.len());
+            continue;
+        }
         println!("file history of {f}: {} commits, same as git", ours.len());
     }
     time("blame", || git::blame::blame(p, &file));
@@ -53,10 +65,13 @@ fn bench() {
     time("search text", || git::log::search(p, "all", &serde_json::from_str(r#"{"text":"ENR-500"}"#).unwrap(), 2000));
     time("search author", || git::log::search(p, "all", &serde_json::from_str(r#"{"author":"bojan"}"#).unwrap(), 2000));
     time("search path", || git::log::search(p, "all", &serde_json::from_str(&format!(r#"{{"path":"{file}"}}"#)).unwrap(), 2000));
-    time("compare main..feature/topic-001", || git::review::compare(p, "main", "feature/topic-001"));
-    time("predict_merge", || git::insight::predict_merge(p, "feature/topic-001", "main"));
+    time("compare base..other", || git::review::compare(p, base, other));
+    time("predict_merge", || git::insight::predict_merge(p, other, base));
     time("stack list", || git::stack::list(p));
     time("worktree list", || git::worktree::list(p));
+    time("library summary", || Ok::<_, String>(git::library::summaries(&[p.to_string()])));
+    // A commit with changed files (HEAD may be a merge that has none of its own).
+    let head = git::log::log(p, "HEAD", 50).unwrap().rows.into_iter().map(|r| r.oid).find(|o| !git::diff::commit_files(p, o).unwrap().is_empty()).unwrap();
     time("commit_file", || git::diff::commit_file(p, &head, &git::diff::commit_files(p, &head).unwrap()[0].path, ds()));
     let first = git::diff::commit_files(p, &head).unwrap()[0].clone();
     time("commit_file listed", || git::diff::commit_file_listed(p, &head, &first.path, first.old_path.as_deref(), true, ds()));
@@ -91,8 +106,9 @@ fn bench() {
         for id in w {
             let c = repo.find_commit(id.unwrap()).unwrap();
             let t = c.tree().unwrap();
-            let src = repo.find_tree(t.get_name("src").unwrap().id()).unwrap();
-            n += src.len();
+            if let Some(src) = t.get_name("src").and_then(|e| repo.find_tree(e.id()).ok()) {
+                n += src.len();
+            }
         }
         Ok::<_, git2::Error>(n)
     });
@@ -134,5 +150,29 @@ fn bench_dirty() {
         let all: Vec<String> = st.staged.iter().take(2000).map(|e| e.path.clone()).collect();
         time("stage 2000 files", || git::patch::stage_files(p, &all));
         time("unstage 2000 files", || git::patch::unstage_files(p, &all));
+    }
+}
+
+#[test]
+#[ignore]
+fn bench_file_history() {
+    let p = std::env::var("ARBOR_BENCH_REPO").expect("ARBOR_BENCH_REPO");
+    let f = std::env::var("ARBOR_BENCH_FILE").expect("ARBOR_BENCH_FILE");
+    let n: usize = std::env::var("ARBOR_BENCH_LIMIT").ok().and_then(|n| n.parse().ok()).unwrap_or(300);
+    time("file_history", || git::log::file_history(&p, &f, n));
+    if let Ok(dump) = std::env::var("ARBOR_BENCH_DUMP") {
+        let ids: Vec<String> = git::log::file_history(&p, &f, n).unwrap().into_iter().map(|e| e.commit.oid).collect();
+        std::fs::write(dump, ids.join("\n")).unwrap();
+    }
+}
+
+#[test]
+#[ignore]
+fn bench_grep() {
+    let p = std::env::var("ARBOR_BENCH_REPO").expect("ARBOR_BENCH_REPO");
+    for (q, case, re) in [("omega 3", false, false), ("strbuf_release", true, false), ("STRBUF_RELEASE", false, false), (r"strbuf_\w+\(", false, true)] {
+        time(&format!("grep {q} case={case} re={re}"), || git::insight::grep(&p, "HEAD", q, case, re, 500));
+        let n = git::insight::grep(&p, "HEAD", q, case, re, 500).unwrap();
+        println!("  {} matches in {} files", n.matches.len(), n.files);
     }
 }

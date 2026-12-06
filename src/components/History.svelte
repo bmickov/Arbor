@@ -77,9 +77,12 @@
   const authors = $derived([...new Set(app.log.slice(0, 5000).map((r) => r.author))].sort((a, b) => a.localeCompare(b)));
   const filtering = $derived(!!q || activeFilters > 0);
 
+  // What the search box looks in, lower-cased once per history load rather
+  // than on every keystroke (thousands of commits).
+  const searchText = $derived(app.log.map((r) => [r.summary, r.author, ...r.refs.map((l) => l.name)].join("\u0000").toLowerCase()));
   const rows = $derived(
     activeFilters ? (found?.rows ?? [])
-    : q ? app.log.filter((r) => r.summary.toLowerCase().includes(q) || r.author.toLowerCase().includes(q) || r.oid.startsWith(q) || r.refs.some((l) => l.name.toLowerCase().includes(q))) : app.log,
+    : q ? app.log.filter((r, i) => r.oid.startsWith(q) || searchText[i].includes(q)) : app.log,
   );
   const lanes = $derived(Math.min(MAX_LANES, Math.max(1, ...app.log.slice(0, 4000).map((r) => r.graph.width))));
   const first = $derived(Math.max(0, Math.floor(scrollTop / ROW) - 15));

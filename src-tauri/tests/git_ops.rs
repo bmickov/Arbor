@@ -2859,3 +2859,36 @@ fn deletes_a_branch_on_a_remote_whose_name_has_a_slash() {
     assert!(!r.git(&["branch", "-r"]).contains("team/origin/feature/x"));
     assert!(git::remote::delete_remote_branch(&r.path, "nowhere/x", None, None).is_err());
 }
+
+#[test]
+fn file_history_finds_old_name_changes_merged_after_the_rename() {
+    // A branch made before a rename, worked on after it and then merged: its
+    // commits use the old name but come before the rename by date.
+    let r = Repo::new();
+    let at = |r: &Repo, when: &str, args: &[&str]| {
+        let out = Command::new("git").args(args).current_dir(&r.path).env("GIT_AUTHOR_DATE", when).env("GIT_COMMITTER_DATE", when).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    r.write("old.txt", &lines(40));
+    r.git(&["add", "-A"]);
+    at(&r, "2024-01-01T10:00:00", &["commit", "-q", "-m", "Add old.txt"]);
+    r.git(&["branch", "side"]);
+    r.git(&["mv", "old.txt", "new.txt"]);
+    at(&r, "2024-01-02T10:00:00", &["commit", "-q", "-m", "Rename to new.txt"]);
+    r.git(&["checkout", "-q", "side"]);
+    r.write("old.txt", &lines(40).replace("line 3\n", "line three\n"));
+    r.git(&["add", "-A"]);
+    at(&r, "2024-01-03T10:00:00", &["commit", "-q", "-m", "Edit on the side"]);
+    r.git(&["checkout", "-q", "main"]);
+    at(&r, "2024-01-04T10:00:00", &["merge", "-q", "--no-edit", "side"]);
+    assert!(r.read("new.txt").contains("line three"), "the merge followed the rename");
+    let h: Vec<(String, String)> = git::log::file_history(&r.path, "new.txt", 50).unwrap().into_iter().map(|e| (e.commit.summary, e.path)).collect();
+    assert_eq!(
+        h,
+        vec![
+            ("Edit on the side".to_string(), "old.txt".to_string()),
+            ("Rename to new.txt".to_string(), "new.txt".to_string()),
+            ("Add old.txt".to_string(), "old.txt".to_string()),
+        ]
+    );
+}

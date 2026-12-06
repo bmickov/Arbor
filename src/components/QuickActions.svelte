@@ -33,7 +33,7 @@
   let active = $state(0);
   let input = $state<HTMLInputElement>();
   let list = $state<HTMLDivElement>();
-  let files = $state<string[]>([]);
+  let files = $state.raw<string[]>([]);
 
   $effect(() => {
     input?.focus();
@@ -49,8 +49,11 @@
 
   /** Higher is better; -1 means no match. Substrings beat scattered letters, word starts beat the middle. */
   function score(text: string, q: string): number {
+    return q ? scoreLower(text.toLowerCase(), q) : 0;
+  }
+  /** `score` for text already in lower case. */
+  function scoreLower(n: string, q: string): number {
     if (!q) return 0;
-    const n = text.toLowerCase();
     const i = n.indexOf(q);
     if (i >= 0) return 1000 - i * 2 - (n.length - q.length) * 0.05 + (i === 0 || " /-_.".includes(n[i - 1]) ? 80 : 0);
     let pos = 0;
@@ -81,26 +84,20 @@
   const commandIcon = (id: string, group: string) =>
     ICONS[id] ?? (group === "Tabs" ? "grid" : group === "Text size" ? "settings" : "grid");
 
-  const items = $derived.by(() => {
-    const q = query.trim().toLowerCase();
-    const all: Item[] = [];
-    const add = (it: Omit<Item, "score">, ...texts: string[]) => {
-      const s = Math.max(...texts.map((t) => score(t, q)));
-      if (s >= 0) all.push({ ...it, score: s });
-    };
-
-    for (const c of COMMANDS) {
-      if (c.id === "quick" || (c.repo && !app.repo)) continue;
-      const k = bindings(c.id)[0];
-      // Commands come first on an equal match: "compare" means the command, not CompareView.svelte.
-      const s = Math.max(score(c.label, q), score(c.group, q));
-      if (s >= 0) all.push({ kind: "command", key: c.id, label: c.label, hint: k ? keyLabel(k) : "", icon: commandIcon(c.id, c.group), run: c.run, score: q ? s + 200 : 0 });
-    }
+  /** What there is to find besides commands, lower-cased once: on a big
+   *  repository (thousands of files, tags and commits) doing that on every
+   *  keystroke made typing lag. */
+  /** A hint can wait until it's shown (dates take a while to format, and
+   *  only a few dozen are shown). */
+  type Candidate = Omit<Item, "score" | "hint"> & { hint: string | (() => string); texts: string[] };
+  const candidates = $derived.by(() => {
+    const out: Candidate[] = [];
+    const add = (it: Omit<Candidate, "texts">, ...texts: string[]) => out.push({ ...it, texts: texts.map((t) => t.toLowerCase()) });
     if (app.repo) {
       for (const b of app.refs?.local ?? []) {
         add({
           kind: "branch", key: b.name, label: b.name, icon: "branch",
-          hint: b.isHead ? "current branch" : `check out · ${relTime(b.time)}`,
+          hint: b.isHead ? "current branch" : () => `check out · ${relTime(b.time)}`,
           run: () => (b.isHead ? act.showHistory(b.name) : act.checkout(b.name)),
         }, b.name);
       }
@@ -115,27 +112,51 @@
       for (const t of app.refs?.tags ?? []) {
         add({ kind: "tag", key: t.name, label: t.name, icon: "tag", hint: "show in history", run: () => act.selectCommit(t.oid) }, t.name);
       }
-      if (q) {
-        const hex = /^[0-9a-f]{4,40}$/.test(q);
-        for (const c of app.log) {
-          const it = { kind: "commit" as const, key: c.oid, label: c.summary || "(no message)", icon: "commit", hint: `${c.short} · ${c.author} · ${relTime(c.time)}`, run: () => act.selectCommit(c.oid) };
-          if (hex && c.oid.startsWith(q)) all.push({ ...it, score: 2000 });
-          else add(it, c.summary, c.author);
-        }
-        for (const f of files) {
-          const base = f.slice(f.lastIndexOf("/") + 1);
-          // Matching the file name counts for more than matching its folder,
-          // and letters scattered across a whole path match nearly anything.
-          const sb = score(base, q);
-          const sp = f.toLowerCase().includes(q) ? score(f, q) : -1;
-          const s = Math.max(sb < 0 ? -1 : sb + 50, sp);
-          if (s >= 0) all.push({ kind: "file", key: f, label: base, hint: f, icon: "file", score: s, run: () => (app.fileHistoryPath = f) });
-        }
+      for (const c of app.log) {
+        add({ kind: "commit", key: c.oid, label: c.summary || "(no message)", icon: "commit", hint: () => `${c.short} · ${c.author} · ${relTime(c.time)}`, run: () => act.selectCommit(c.oid) }, c.summary, c.author, c.oid);
+      }
+      for (const f of files) {
+        // The path, then its file name.
+        add({ kind: "file", key: f, label: f.slice(f.lastIndexOf("/") + 1), hint: f, icon: "file", run: () => (app.fileHistoryPath = f) }, f, f.slice(f.lastIndexOf("/") + 1));
       }
     }
     for (const r of library.repos) {
       if (r.path === app.path) continue;
       add({ kind: "repo", key: r.path, label: r.name, icon: "folder", hint: shortPath(r.path), run: () => app.open(r.path) }, r.name, r.path);
+    }
+    return out;
+  });
+
+  const items = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    const all: (Omit<Item, "hint"> & { hint: Candidate["hint"] })[] = [];
+    const hex = /^[0-9a-f]{4,40}$/.test(q);
+
+    for (const c of COMMANDS) {
+      if (c.id === "quick" || (c.repo && !app.repo)) continue;
+      const k = bindings(c.id)[0];
+      // Commands come first on an equal match: "compare" means the command, not CompareView.svelte.
+      const s = Math.max(score(c.label, q), score(c.group, q));
+      if (s >= 0) all.push({ kind: "command", key: c.id, label: c.label, hint: k ? keyLabel(k) : "", icon: commandIcon(c.id, c.group), run: c.run, score: q ? s + 200 : 0 });
+    }
+    for (const c of candidates) {
+      // Commits and files only once something's typed (there are too many).
+      if (!q && (c.kind === "commit" || c.kind === "file")) continue;
+      const { texts, ...it } = c;
+      let s: number;
+      if (c.kind === "commit") {
+        if (hex && texts[2].startsWith(q)) s = 2000;
+        else s = Math.max(scoreLower(texts[0], q), scoreLower(texts[1], q));
+      } else if (c.kind === "file") {
+        // Matching the file name counts for more than matching its folder,
+        // and letters scattered across a whole path match nearly anything.
+        const sb = scoreLower(texts[1], q);
+        const sp = texts[0].includes(q) ? scoreLower(texts[0], q) : -1;
+        s = Math.max(sb < 0 ? -1 : sb + 50, sp);
+      } else {
+        s = texts.length === 1 ? scoreLower(texts[0], q) : Math.max(...texts.map((t) => scoreLower(t, q)));
+      }
+      if (s >= 0) all.push({ ...it, score: s });
     }
 
     // Group by kind; within a kind, best match first.
@@ -144,7 +165,7 @@
       const group = all.filter((i) => i.kind === k);
       if (q) group.sort((a, b) => b.score - a.score);
       const limit = q ? LIMIT[k] : k === "command" ? 100 : k === "repo" ? 6 : 0;
-      out.push(...group.slice(0, limit));
+      out.push(...group.slice(0, limit).map((i) => ({ ...i, hint: typeof i.hint === "function" ? i.hint() : i.hint })));
     }
     // With a query, put the kind holding the single best match first.
     if (q && out.length) {

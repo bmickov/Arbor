@@ -78,6 +78,16 @@ pub fn grep(repo_path: &str, rev: &str, query: &str, case: bool, regex: bool, li
         .case_insensitive(!case)
         .build()
         .map_err(|e| Error::Msg(format!("That isn't a valid regular expression: {e}")))?;
+    // The same, over a whole file at once: ^ and $ at each line's ends
+    // (CRLF ones too), as when going line by line.
+    let whole = regex_lite::RegexBuilder::new(&pattern)
+        .case_insensitive(!case)
+        .multi_line(true)
+        .crlf(true)
+        .build()
+        .map_err(|e| Error::Msg(format!("That isn't a valid regular expression: {e}")))?;
+    // Plain text: looked for as such.
+    let literal = (!regex).then(|| if case { query.to_string() } else { query.to_ascii_lowercase() });
     let tree = repo.revparse_single(rev)?.peel_to_tree()?;
     let mut matches = vec![];
     let mut files = std::collections::HashSet::new();
@@ -102,6 +112,18 @@ pub fn grep(repo_path: &str, rev: &str, query: &str, case: bool, regex: bool, li
             return TreeWalkResult::Ok;
         }
         let Ok(text) = std::str::from_utf8(blob.content()) else { return TreeWalkResult::Ok };
+        // Most files don't have it at all: say so in one pass over the whole
+        // file before going line by line.
+        let maybe = match &literal {
+            Some(q) if case => text.contains(q.as_str()),
+            // Ignoring case beyond ASCII is the regex's business (some
+            // letters fold to others).
+            Some(q) if q.is_ascii() && text.is_ascii() => contains_ignoring_ascii_case(text.as_bytes(), q.as_bytes()),
+            _ => whole.is_match(text),
+        };
+        if !maybe {
+            return TreeWalkResult::Ok;
+        }
         let path = format!("{dir}{}", entry.name().unwrap_or(""));
         for (i, line) in text.lines().enumerate() {
             let found: Vec<[usize; 2]> = re
@@ -136,6 +158,24 @@ pub fn grep(repo_path: &str, rev: &str, query: &str, case: bool, regex: bool, li
         return Err(e.into());
     }
     Ok(GrepResult { matches, files: files.len(), more })
+}
+
+/// `needle` (lower case) in `hay`, either case, without copying `hay`.
+fn contains_ignoring_ascii_case(hay: &[u8], needle: &[u8]) -> bool {
+    let Some(&first) = needle.first() else { return true };
+    let (lo, up) = (first, first.to_ascii_uppercase());
+    let mut from = 0;
+    while let Some(at) = hay[from..].iter().position(|&c| c == lo || c == up) {
+        let i = from + at;
+        if hay.len() - i < needle.len() {
+            return false;
+        }
+        if hay[i..i + needle.len()].eq_ignore_ascii_case(needle) {
+            return true;
+        }
+        from = i + 1;
+    }
+    false
 }
 
 fn regex_escape(s: &str) -> String {
