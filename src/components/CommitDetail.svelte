@@ -261,9 +261,10 @@
     width: 30px; height: 30px; border-radius: 50%; flex: none; display: grid; place-items: center;
     font-size: calc(var(--fs) * 11); font-weight: 700; background: hsl(var(--h) var(--av-bg-s) var(--av-bg-l)); color: hsl(var(--h) var(--av-ink-s) var(--av-ink-l));
   }
-  .sha { padding: 3px 7px; border-radius: 5px; border: 1px solid var(--line); color: var(--ink-2); }
+  /* The signature badge and the commit ID sit side by side: one height. */
+  .sha { display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--line); color: var(--ink-2); }
   .sha:hover { background: var(--surface-2); }
-  .sig { display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px; border-radius: 5px; font-size: calc(var(--fs) * 11.5); font-weight: 600; border: 1px solid currentColor; color: var(--ink-3); white-space: nowrap; cursor: default; }
+  .sig { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; box-sizing: border-box; border-radius: 5px; font-size: calc(var(--fs) * 11.5); font-weight: 600; border: 1px solid currentColor; color: var(--ink-3); white-space: nowrap; cursor: default; }
   .sig.good { color: var(--add-ink); background: var(--add-bg); border-color: transparent; }
   .sig.bad { color: var(--danger); background: var(--danger-soft); border-color: transparent; }
   .parents { font-size: calc(var(--fs) * 12); display: flex; gap: 6px; align-items: center; }

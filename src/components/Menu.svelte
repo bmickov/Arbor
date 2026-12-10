@@ -113,7 +113,11 @@
     max-height: calc(100vh - 12px); overflow-y: auto; overscroll-behavior: contain;
     padding: 5px; border-radius: 8px; background: var(--surface);
     border: 1px solid var(--line); box-shadow: var(--shadow-pop); outline: none;
+    animation: pop 0.09s ease-out;
   }
+  /* A quick fade in, as menus open on macOS and in VS Code: no slide, so the
+     item under the pointer is where it will stay. */
+  @keyframes pop { from { opacity: 0; } }
   .title {
     padding: 4px 8px 6px; color: var(--ink-3); font-size: calc(var(--fs) * 12);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 340px;

@@ -429,7 +429,7 @@
     {#if app.selectedCommit}
       <CommitDetail oid={app.selectedCommit} />
     {:else}
-      <div class="empty"><div><strong>Select a commit</strong>Its message and changes appear here.</div></div>
+      <div class="empty"><div><span class="glyph"><Icon name="commit" size={22} /></span><strong>Select a commit</strong>Its message and changes appear here.</div></div>
     {/if}
   </div>
 </div>
@@ -502,7 +502,7 @@
   }
   .author { width: calc(var(--fs) * 96); overflow: hidden; text-overflow: ellipsis; color: var(--ink-2); font-size: calc(var(--fs) * 11.5); }
   .date { width: calc(var(--fs) * 68); text-align: right; color: var(--ink-3); font-size: calc(var(--fs) * 11.5); font-variant-numeric: tabular-nums; }
-  .row .pill { height: calc(var(--fs) * 16); padding: 0 5px; font-size: calc(var(--fs) * 10.5); gap: 3px; max-width: calc(var(--fs) * 130); }
+  .row .pill { height: calc(var(--fs) * 16); padding: 0 5px; font-size: calc(var(--fs) * 10.5); gap: 3px; max-width: calc(var(--fs) * 160); }
   .more { position: absolute; left: 50%; translate: -50% 0; }
 
   .splitter { cursor: col-resize; background: var(--line); border-inline: 2px solid var(--surface); }

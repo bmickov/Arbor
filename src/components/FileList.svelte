@@ -111,7 +111,12 @@
     </div>
     {/if}
   {:else}
-    <div class="none faint">{area === "staged" ? "Drag files here, or press + on a change, to stage it" : "Nothing to stage"}</div>
+    {#if area === "staged"}
+      <!-- Empty, the staged list is where changes go: drawn as the place to drop them. -->
+      <div class="none drop">Nothing staged yet. Drag changes here, or press + beside one.</div>
+    {:else}
+      <div class="none faint">Nothing to stage</div>
+    {/if}
   {/each}
   {#if shown.length < rows.length}
     <div class="more faint" use:nearEnd={prog.more}>{rows.length - shown.length} more…</div>
@@ -146,6 +151,10 @@
   .file:hover .toggle, .file.sel .toggle, .file:focus-within .toggle { opacity: 1; }
   .toggle:hover { background: var(--accent); color: var(--accent-ink); }
   .none, .more { padding: 6px 8px; font-size: calc(var(--fs) * 12); }
+  .none.drop {
+    margin: 4px 6px; padding: 14px 12px; text-align: center; line-height: 1.45; color: var(--ink-3);
+    border: 1px dashed var(--line); border-radius: 8px;
+  }
   .folder { display: flex; align-items: center; gap: 6px; height: 24px; padding-right: 4px; border-radius: 5px; color: var(--ink-2); cursor: default; }
   .folder:hover { background: var(--surface-2); }
   .folder:hover .toggle { opacity: 1; }

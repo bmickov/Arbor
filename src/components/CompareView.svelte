@@ -104,11 +104,17 @@
     </div>
     {#if cmp}
       <p class="summary">
-        <b>{target}</b> has {cmp.aheadTotal} commit{cmp.aheadTotal === 1 ? "" : "s"} that <b>{base}</b> doesn't{cmp.behindTotal ? `, and is missing ${cmp.behindTotal}` : ""}.
-        {cmp.files.length} file{cmp.files.length === 1 ? "" : "s"} would change.
+        <!-- One run of text: the row is a flex box, and loose words in it
+             would each get the gap. -->
+        <span class="text">
+          <b>{target}</b> has {cmp.aheadTotal || "no"} commit{cmp.aheadTotal === 1 ? "" : "s"} that <b>{base}</b> doesn't{cmp.behindTotal ? `, and is ${cmp.behindTotal} behind it` : ""}.
+          {#if cmp.files.length}Merging changes {cmp.files.length} file{cmp.files.length === 1 ? "" : "s"}.{/if}
+        </span>
         {#if canMerge}
-          <button class="btn small" title="Stage all of {target}'s changes as one commit on {base}" onclick={() => act.squashInto(target, base)}>Squash merge</button>
-          <button class="btn small primary" onclick={() => act.mergeInto(target, base)}><Icon name="merge" size={13} /> Merge {target} into {base}</button>
+          <span class="acts">
+            <button class="btn small" title="Stage all of {target}'s changes as one commit on {base}" onclick={() => act.squashInto(target, base)}>Squash merge</button>
+            <button class="btn small primary" onclick={() => act.mergeInto(target, base)}><Icon name="merge" size={13} /> Merge {target} into {base}</button>
+          </span>
         {/if}
       </p>
       {#if prediction && (prediction.result === "clean" || prediction.result === "conflicts" || prediction.result === "fast-forward")}
@@ -190,7 +196,9 @@
   .pick { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .pick :global(.select) { width: auto; max-width: 280px; padding: 4px 26px 4px 8px; font-weight: 600; }
   .lbl { color: var(--ink-3); }
-  .summary { margin: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--ink-2); }
+  .summary { margin: 0; display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; color: var(--ink-2); }
+  .summary b { color: var(--ink); }
+  .summary .acts { display: flex; gap: 8px; margin-left: auto; }
   .summary.err { color: var(--danger); }
   .body { flex: 1; min-height: 0; display: grid; grid-template-columns: var(--side-w) auto minmax(0, 1fr); }
   .side { display: flex; flex-direction: column; min-height: 0; min-width: 0; }

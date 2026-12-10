@@ -97,7 +97,10 @@
   .backdrop {
     position: fixed; inset: 0; z-index: 100; display: grid; place-items: start center;
     padding-top: 14vh; background: var(--backdrop);
+    animation: dim 0.14s ease-out;
   }
+  /* The page dims in with the dialog rather than all at once. */
+  @keyframes dim { from { background-color: transparent; } }
   .dialog {
     width: min(480px, calc(100vw - 32px)); background: var(--surface); border-radius: 10px;
     border: 1px solid var(--line); box-shadow: var(--shadow-pop); padding: 18px 18px 14px;

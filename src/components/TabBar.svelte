@@ -90,6 +90,7 @@
         {:else if st?.changes}
           <span class="dot dirty" title="{st.changes} uncommitted {st.changes === 1 ? 'change' : 'changes'}"></span>
         {/if}
+        <span class="sep" aria-hidden="true"></span>
         <span class="name">{t.name}</span>
         {#if st?.behind}<span class="behind" title="{st.behind} to pull">↓{st.behind}</span>{/if}
         <button class="x" aria-label="Close {t.name}" title={keyText("Close (Ctrl+W)")} onclick={(e) => { e.stopPropagation(); app.closeTab(i); }}><Icon name="x" size={12} /></button>
@@ -120,7 +121,15 @@
   .home:focus-visible, .tab:focus-visible { outline: 2px solid var(--focus); outline-offset: -3px; border-radius: 8px 8px 0 0; }
   .strip { display: flex; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; align-items: flex-end; height: 100%; }
   .strip::-webkit-scrollbar { display: none; }
-  .tab { position: relative; max-width: 220px; min-width: 90px; padding-right: 4px; cursor: default; }
+  /* Tabs share one width, as in a browser, so the strip keeps an even
+     rhythm whatever the names; they narrow together when space runs out. */
+  .tab { position: relative; width: 180px; flex: 0 1 auto; min-width: 110px; padding-right: 4px; cursor: default; }
+  /* A hairline between neighbouring tabs; none next to the one that's open
+     or hovered, which draw their own shape. */
+  .tab + .tab .sep {
+    position: absolute; left: -2px; top: 9px; bottom: 9px; width: 1px; background: var(--line);
+  }
+  .tab.on .sep, .tab:hover .sep, .tab.on + .tab .sep, .tab:hover + .tab .sep { display: none; }
   .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
   .dot.dirty { background: var(--lane-1); }

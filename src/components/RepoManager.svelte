@@ -536,7 +536,7 @@
                       {/if}
                     </span>
                     <span class="who">
-                      <span class="rname">{r.name}{#if openPaths.has(r.path)}<span class="opentag">open</span>{/if}</span>
+                      <span class="rname">{r.name}{#if openPaths.has(r.path)}<span class="opentag" title="Open in a tab">open</span>{/if}</span>
                       <span class="rpath faint"><bdi>{shortPath(r.path)}</bdi></span>
                     </span>
                     {#if missing}
@@ -682,7 +682,8 @@
   .gone { display: grid; place-items: center; color: var(--ink-3); }
   .who { min-width: 0; display: flex; flex-direction: column; }
   .rname { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 6px; }
-  .opentag { font-size: calc(var(--fs) * 10); font-weight: 700; color: var(--accent); border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; line-height: 14px; }
+  /* Quiet: most rows in a busy list are open, and the tab bar says so too. */
+  .opentag { font-size: calc(var(--fs) * 10.5); font-weight: 600; color: var(--ink-3); background: var(--surface-3); border-radius: 4px; padding: 0 5px; line-height: calc(var(--fs) * 16); }
   .rpath { font-size: calc(var(--fs) * 12); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
   .branch { display: flex; align-items: center; gap: 5px; color: var(--ink-2); min-width: 0; font-size: calc(var(--fs) * 12); }
   .branch span:not(.tag) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

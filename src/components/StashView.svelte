@@ -82,6 +82,23 @@
   }
 </script>
 
+{#if !app.stashes.length}
+  {@const changed = (app.status?.staged.length ?? 0) + (app.status?.unstaged.length ?? 0)}
+  <!-- Nothing to list: one blank slate across the whole view, not an empty
+       list beside an empty pane. -->
+  <div class="stashes none">
+    <div class="empty">
+      <div>
+        <span class="glyph"><Icon name="stash" size={22} /></span>
+        <strong>No stashes</strong>
+        A stash puts your changes aside, so you can switch to other work with a clean working copy and bring them back later.
+        {#if changed}
+          <div class="actions"><button class="btn" onclick={() => act.stashChanges()} title={keyText("Ctrl+Shift+S")}><Icon name="stash" size={14} /> Stash {changed} changed file{changed === 1 ? "" : "s"}…</button></div>
+        {/if}
+      </div>
+    </div>
+  </div>
+{:else}
 <div class="stashes" style:--list-w="{app.size('stash.list', 300)}px">
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="list" onkeydown={listKey}>
@@ -94,17 +111,6 @@
         <span class="msg">{s.message}</span>
         <span class="meta faint">{s.branch ? `on ${s.branch} · ` : ""}<span title={fullDate(s.time)}>{relTime(s.time)}</span>{s.hasUntracked ? " · new files" : ""}</span>
       </button>
-    {:else}
-      {@const changed = (app.status?.staged.length ?? 0) + (app.status?.unstaged.length ?? 0)}
-      <div class="empty">
-        <div>
-          <strong>No stashes</strong>
-          Stash puts your changes aside so you can switch tasks with a clean working copy.
-          {#if changed}
-            <div class="first"><button class="btn" onclick={() => act.stashChanges()} title={keyText("Ctrl+Shift+S")}><Icon name="stash" size={14} /> Stash {changed} changed file{changed === 1 ? "" : "s"}…</button></div>
-          {/if}
-        </div>
-      </div>
     {/each}
   </div>
   <Splitter id="stash.list" min={180} keep={320} />
@@ -137,13 +143,15 @@
           </div>
         {/snippet}
       </CommitDetail>
-    {:else if app.stashes.length}
-      <div class="empty"><div><strong>Select a stash</strong></div></div>
+    {:else}
+      <div class="empty"><div><span class="glyph"><Icon name="stash" size={22} /></span><strong>Select a stash</strong>Its changes appear here, ready to apply.</div></div>
     {/if}
   </div>
 </div>
+{/if}
 
 <style>
+  .stashes.none { display: block; }
   .stashes { display: grid; grid-template-columns: var(--list-w) auto minmax(0, 1fr); height: 100%; min-height: 0; background: var(--surface); }
   .list { overflow-y: auto; padding: 6px; min-width: 0; }
   .item { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 8px 10px; border-radius: 6px; text-align: left; }
@@ -152,7 +160,6 @@
   .msg { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .meta { font-size: calc(var(--fs) * 12); }
   .detail { min-width: 0; min-height: 0; }
-  .first { margin-top: 14px; }
   .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
   .sp { flex: 1; }
   .multi { display: flex; flex-direction: column; align-items: center; gap: 8px; max-width: 420px; }

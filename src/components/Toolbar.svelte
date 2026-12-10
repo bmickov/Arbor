@@ -208,10 +208,16 @@
   .split:not(.off):hover { background: var(--surface-3); }
   .more:hover:not(:disabled) { color: var(--ink); }
   .more:disabled { opacity: 0.45; }
+  /* The count sits on the icon's top-right corner, cut out of it by a ring
+     of the toolbar's colour, as badges do in Tower or Xcode. */
   .count {
-    position: absolute; top: 1px; left: calc(50% + 2px); min-width: 16px; height: 16px; padding: 0 4px;
-    border-radius: 8px; font-size: calc(var(--fs) * 10); line-height: 16px; background: var(--accent); color: var(--accent-ink);
+    position: absolute; top: 0; left: calc(50% + 4px); min-width: 15px; height: 15px; padding: 0 4px; box-sizing: border-box;
+    border-radius: 8px; font-size: 9.5px; font-weight: 700; line-height: 15px; text-align: center; font-variant-numeric: tabular-nums;
+    background: var(--accent); color: var(--accent-ink); box-shadow: 0 0 0 2px var(--bg);
   }
+  .tool:hover:not(:disabled) .count, .split:not(.off):hover .count { box-shadow: 0 0 0 2px var(--surface-3); }
+  /* In a split button the icon centres on the main half, which is narrower. */
+  .split .tool .count { left: calc(50% + 7px); }
 
   .right { display: flex; justify-content: flex-end; align-items: center; gap: 4px; min-width: 0; }
   .icon { display: grid; place-items: center; width: 30px; height: 30px; border-radius: var(--radius); color: var(--ink-2); }

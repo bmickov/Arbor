@@ -602,7 +602,8 @@
 <style>
   .combo { display: inline-flex; align-items: baseline; gap: 2px; white-space: nowrap; }
   .combo .plus { color: var(--ink-3); }
-  .backdrop { position: fixed; inset: 0; z-index: 100; background: var(--backdrop); display: grid; place-items: center; padding: 20px; }
+  .backdrop { position: fixed; inset: 0; z-index: 100; background: var(--backdrop); display: grid; place-items: center; padding: 20px; animation: dim 0.14s ease-out; }
+  @keyframes dim { from { background-color: transparent; } }
   .prefs {
     width: min(860px, 100%); height: min(640px, 100%); display: grid; grid-template-columns: 200px 1fr;
     background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-pop); overflow: hidden;

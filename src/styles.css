@@ -86,9 +86,10 @@ button {
   background: none;
   border: 0;
   padding: 0;
-  cursor: pointer;
+  /* The arrow, as in native desktop apps: the hand is for links. */
+  cursor: default;
 }
-button:disabled { cursor: default; opacity: 0.45; }
+button:disabled { opacity: 0.45; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; border-radius: 4px; }
 
 .btn {
@@ -136,10 +137,9 @@ select, .select {
   background-position: calc(100% - 13px) 55%, calc(100% - 9px) 55%;
   background-size: 4px 4px, 4px 4px;
   background-repeat: no-repeat;
-  cursor: pointer;
 }
 select:hover:not(:disabled), .select:hover:not(:disabled) { border-color: color-mix(in srgb, var(--ink-3) 60%, var(--line)); }
-select:disabled, .select:disabled { opacity: 0.5; cursor: default; }
+select:disabled, .select:disabled { opacity: 0.5; }
 /* Drawn here rather than by the toolkit: WebKitGTK paints native checkboxes
    with the desktop's GTK theme, so they came out white on dark themes. */
 input[type="checkbox"] {
@@ -147,7 +147,7 @@ input[type="checkbox"] {
   width: 14px; height: 14px; margin: 0; flex: none;
   border: 1px solid var(--ink-3); border-radius: 3px;
   background: var(--input-bg);
-  cursor: pointer; vertical-align: middle;
+  vertical-align: middle;
 }
 input[type="checkbox"]:hover { border-color: var(--accent); }
 input[type="checkbox"]:checked, input[type="checkbox"]:indeterminate { background-color: var(--accent); border-color: var(--accent); }
@@ -163,7 +163,7 @@ input[type="checkbox"]:checked::after {
 input[type="checkbox"]:indeterminate::after {
   left: 2px; top: 5px; width: 8px; height: 2px; background: var(--accent-ink); border-radius: 1px;
 }
-input[type="checkbox"]:disabled { opacity: 0.5; cursor: default; }
+input[type="checkbox"]:disabled { opacity: 0.5; }
 input[type="checkbox"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; box-shadow: none; }
 
 ::-webkit-scrollbar { width: 10px; height: 10px; }
@@ -210,7 +210,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--focus); outline-
 .pill.remote { border-style: dashed; font-weight: 500; }
 .pill.tag { border-radius: 3px; --c: var(--ink-3); }
 /* "+N": the labels a crowded row leaves out; click for the list. */
-.pill.extra { --c: var(--ink-3); cursor: pointer; font-variant-numeric: tabular-nums; }
+.pill.extra { --c: var(--ink-3); font-variant-numeric: tabular-nums; }
 
 .drop-over { box-shadow: inset 0 0 0 2px var(--accent) !important; background: var(--accent-soft) !important; }
 
@@ -222,7 +222,14 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--focus); outline-
   text-align: center;
   color: var(--ink-3);
 }
+.empty > div { max-width: calc(var(--fs) * 340); line-height: 1.5; }
 .empty strong { display: block; color: var(--ink-2); font-size: calc(var(--fs) * 14); margin-bottom: 4px; font-weight: 600; }
+/* The icon over a blank slate: quiet, in a soft rounded square. */
+.empty .glyph {
+  display: grid; place-items: center; width: 48px; height: 48px; margin: 0 auto 14px;
+  border-radius: 12px; background: var(--surface-3); color: var(--ink-3);
+}
+.empty .actions { display: flex; justify-content: center; gap: 8px; margin-top: 14px; }
 
 .kbd {
   font-family: var(--font-mono);

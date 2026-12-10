@@ -306,10 +306,12 @@
         </div>
       {/if}
     {:else}
+      {@const dirty = !!(st?.staged.length || st?.unstaged.length)}
       <div class="empty">
         <div>
-          <strong>{st?.staged.length || st?.unstaged.length ? "Select a file" : "Working copy is clean"}</strong>
-          {st?.staged.length || st?.unstaged.length ? "Its changes appear here. Select lines to stage just those." : "Changes you make to files appear here."}
+          <span class="glyph"><Icon name={dirty ? "file" : "check"} size={22} /></span>
+          <strong>{dirty ? "Select a file" : "Working copy is clean"}</strong>
+          {dirty ? "Its changes appear here. Select lines to stage just those." : "Nothing to commit. Changes you make to files appear here."}
         </div>
       </div>
     {/if}
