@@ -82,7 +82,7 @@
     "branch.switch": "branch", "branch.new": "branch", "history.search": "search",
   };
   const commandIcon = (id: string, group: string) =>
-    ICONS[id] ?? (group === "Tabs" ? "grid" : group === "Text size" ? "settings" : "grid");
+    ICONS[id] ?? (group === "Tabs" ? "grid" : group === "Zoom and text" ? "settings" : "grid");
 
   /** What there is to find besides commands, lower-cased once: on a big
    *  repository (thousands of files, tags and commits) doing that on every

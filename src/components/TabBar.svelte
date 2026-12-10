@@ -8,6 +8,22 @@
   import Icon from "./Icon.svelte";
 
   let insertAt = $state<number | null>(null);
+  let strip = $state<HTMLDivElement>();
+
+  // With more tabs than fit, the one you switch to (Alt+number, Ctrl+Tab, a
+  // link from a message) scrolls into view.
+  $effect(() => {
+    void app.active;
+    void app.tabs.length;
+    requestAnimationFrame(() => strip?.querySelector(".tab.on")?.scrollIntoView({ block: "nearest", inline: "nearest" }));
+  });
+
+  /** The mouse wheel scrolls the tabs sideways when they don't all fit. */
+  function wheel(e: WheelEvent) {
+    if (!strip || strip.scrollWidth <= strip.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    e.preventDefault();
+    strip.scrollLeft += e.deltaY;
+  }
 
   // Status for the dot on each tab: live for the active tab, from the library otherwise.
   function info(path: string, active: boolean) {
@@ -43,7 +59,7 @@
     <Icon name="grid" size={14} /><span>Repositories</span>
   </button>
 
-  <div class="strip">
+  <div class="strip" bind:this={strip} onwheel={wheel}>
     {#each app.tabs as t, i (t.path)}
       {@const st = info(t.path, i === app.active)}
       <div class="tab" class:on={i === app.active} role="tab" aria-selected={i === app.active} tabindex="0"

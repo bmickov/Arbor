@@ -8,6 +8,7 @@
   import { menu, toasts } from "../lib/ui.svelte";
   import CommitDetail from "./CommitDetail.svelte";
   import Icon from "./Icon.svelte";
+  import Select from "./Select.svelte";
   import Splitter from "./Splitter.svelte";
 
   let refname = $state("HEAD");
@@ -64,10 +65,8 @@
 <div class="reflog" style:--list-w="{app.size('reflog.list', 380)}px">
   <div class="list">
     <div class="top">
-      <select bind:value={refname} aria-label="Whose history of positions">
-        <option value="HEAD">HEAD (everything you checked out)</option>
-        {#each app.refs?.local ?? [] as b}<option value={"refs/heads/" + b.name}>{b.name}</option>{/each}
-      </select>
+      <Select bind:value={refname} label="Whose history of positions"
+        choices={[{ value: "HEAD", label: "HEAD (everything you checked out)" }, ...(app.refs?.local ?? []).map((b) => ({ value: "refs/heads/" + b.name, label: b.name }))]} />
       <label class="lost-only" title="Commits that no branch, tag or remote branch contains any more">
         <input type="checkbox" bind:checked={onlyLost} /> Only lost commits ({lostCount})
       </label>

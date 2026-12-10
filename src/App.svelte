@@ -66,11 +66,12 @@
     };
   });
 
-  // Keep the status dots on background tabs reasonably fresh.
+  // Keep the status dots on background tabs reasonably fresh, also while
+  // Arbor is only on screen (not focused): the dots are what you glance at.
   $effect(() => {
     const t = setInterval(() => {
       const bg = app.tabs.filter((_, i) => i !== app.active).map((t) => t.path);
-      if (bg.length && document.hasFocus() && app.active >= 0) library.refreshSummaries(bg);
+      if (bg.length && !document.hidden && app.active >= 0) library.refreshSummaries(bg);
     }, 30000);
     return () => clearInterval(t);
   });
@@ -83,10 +84,15 @@
     };
     window.addEventListener("focus", onFocus);
     // Every 4 seconds, or less often where a refresh is slow (huge working
-    // trees): never more than 1/20 of the time spent refreshing.
+    // trees): never more than 1/20 of the time spent refreshing. While Arbor
+    // is on screen but you work elsewhere (an editor or terminal beside it),
+    // a quarter as often, so a commit made there shows up without a click.
+    // Not at all while it's hidden.
     const t = setInterval(() => {
-      const due = Date.now() - app.refreshedAt >= Math.max(4000, app.refreshCost * 20) - 250;
-      if (due && document.hasFocus() && !app.busy && !dialog.spec && !menu.items.length) app.refresh();
+      if (document.hidden) return;
+      const every = Math.max(4000, app.refreshCost * 20) * (document.hasFocus() ? 1 : 4);
+      const due = Date.now() - app.refreshedAt >= every - 250;
+      if (due && !app.busy && !dialog.spec && !menu.items.length) app.refresh();
     }, 1000);
     return () => {
       window.removeEventListener("focus", onFocus);

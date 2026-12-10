@@ -2,12 +2,14 @@
   import { api, type ToolInfo } from "../lib/api";
   import { webUrl } from "../lib/issues";
   import { IS_MAC, IS_WINDOWS, keyParts, keyText } from "../lib/platform";
-  import { app, CODE_SIZES, UI_SIZES } from "../lib/state.svelte";
+  import { app, CODE_SIZES, UI_SIZES, ZOOM_LEVELS } from "../lib/state.svelte";
+  import { clock } from "../lib/clock.svelte";
   import {
     bindings, COMMANDS, commandFor, comboFromEvent, FIXED, GROUPS, prettyKeys, recording, resetBindings, setBinding,
   } from "../lib/shortcuts.svelte";
   import { THEMES, resolveTheme, type Theme, type ThemeId } from "../lib/themes";
   import Icon from "./Icon.svelte";
+  import Select from "./Select.svelte";
   import SigningPrefs from "./SigningPrefs.svelte";
   import { updates } from "../lib/updates.svelte";
   import appIcon from "../../src-tauri/icons/128x128.png";
@@ -25,7 +27,7 @@
   const MB = (n: number) => (n / 1048576).toFixed(1);
   /** "just now", "5 minutes ago", "yesterday", or a date. */
   function ago(ms: number): string {
-    const m = Math.round((Date.now() - ms) / 60000);
+    const m = Math.round((clock.now - ms) / 60000);
     if (m < 1) return "just now";
     if (m < 60) return `${m} minute${m === 1 ? "" : "s"} ago`;
     const h = Math.round(m / 60);
@@ -258,6 +260,16 @@
           </section>
 
           <section>
+            <h4>Zoom</h4>
+            <div class="row">
+              <span class="label">Zoom</span>
+              <Select label="Zoom" value={s.zoom} onchange={(v) => app.setZoom(v)}
+                choices={ZOOM_LEVELS.map((z) => ({ value: z, label: z === 100 ? "100% (actual size)" : `${z}%` }))} />
+            </div>
+            <p class="hint">Makes everything bigger or smaller together, as in a browser. Also with {@render keys("Ctrl+=")}, {@render keys("Ctrl+-")}{" "}and {@render keys("Ctrl+0")}{" "}anywhere in Arbor.</p>
+          </section>
+
+          <section>
             <h4>Interface text</h4>
             <div class="row">
               <span class="label">Font</span>
@@ -277,7 +289,7 @@
                 <button class="link" disabled={s.uiSize === UI_SIZES.default} onclick={() => app.setUiSize(UI_SIZES.default)}>Reset</button>
               </div>
             </div>
-            <p class="hint">Also with {@render keys("Ctrl+=")}{" "}and {@render keys("Ctrl+-")}{" "}anywhere in Arbor{s.codeFollowsUi ? ", which resize code and diffs along with it" : ""}.</p>
+            <p class="hint">Text only{s.codeFollowsUi ? ", with code and diffs following it" : ""}: to make everything bigger, use Zoom.</p>
           </section>
 
           <section>
@@ -302,7 +314,7 @@
             </div>
             <label class="toggle">
               <input type="checkbox" checked={s.codeFollowsUi} onchange={() => { s.codeFollowsUi = !s.codeFollowsUi; save(); }} />
-              <span><b>Scale with interface text</b><small>{keyText("When interface text gets bigger or smaller (here or with Ctrl+= and Ctrl+-), code and diffs change by the same amount, keeping the difference you set above. Turn this off to keep code at a fixed size. Ctrl+Alt+= and Ctrl+Alt+- always change code alone.")}</small></span>
+              <span><b>Scale with interface text</b><small>{keyText("When interface text gets bigger or smaller, code and diffs change by the same amount, keeping the difference you set above. Turn this off to keep code at a fixed size. Ctrl+Alt+= and Ctrl+Alt+- always change code alone.")}</small></span>
             </label>
             <div class="sample mono" aria-hidden="true">
               <div class="sl"><span class="n">12</span><span class="c">  const total = items.reduce((a, b) =&gt; a + b, 0);</span></div>
@@ -323,13 +335,9 @@
             </div>
             <div class="row">
               <span class="label">Large diffs</span>
-              <select aria-label="Ask before showing diffs larger than" value={String(s.largeDiffLines)}
-                onchange={(e) => { s.largeDiffLines = Number((e.currentTarget as HTMLSelectElement).value); save(); }}>
-                {#each [2000, 5000, 10000, 20000, 50000, 100000] as n}
-                  <option value={String(n)}>Ask first above {n.toLocaleString()} changed lines</option>
-                {/each}
-                <option value="0">Always show</option>
-              </select>
+              <Select label="Ask before showing diffs larger than" value={s.largeDiffLines}
+                onchange={(v) => { s.largeDiffLines = v; save(); }}
+                choices={[...[2000, 5000, 10000, 20000, 50000, 100000].map((n) => ({ value: n, label: `Ask first above ${n.toLocaleString()} changed lines` })), { value: 0, label: "Always show" }]} />
             </div>
             <p class="hint">Big diffs (often generated files or lock files) show a "Show diff" button instead of loading right away.</p>
             <label class="toggle">
@@ -353,24 +361,16 @@
             <h4>External tools</h4>
             <div class="row">
               <span class="label">Diff tool</span>
-              <select aria-label="Diff tool" value={s.diffTool} onchange={(e) => { s.diffTool = (e.currentTarget as HTMLSelectElement).value; save(); }}>
-                <option value="">None</option>
-                <option value="git">Git's setting (git difftool)</option>
-                {#each tools as t}<option value={t.id}>{t.name}{t.installed ? "" : " (not found)"}</option>{/each}
-                <option value="custom">Custom command…</option>
-              </select>
+              <Select label="Diff tool" value={s.diffTool} onchange={(v) => { s.diffTool = v; save(); }}
+                choices={[{ value: "", label: "None" }, { value: "git", label: "Git's setting (git difftool)" }, ...tools.map((t) => ({ value: t.id, label: t.name + (t.installed ? "" : " (not found)") })), { value: "custom", label: "Custom command…" }]} />
             </div>
             {#if s.diffTool === "custom"}
               <div class="row"><span class="label"></span><input class="mono" bind:value={s.diffCommand} oninput={save} placeholder="difftool $LOCAL $REMOTE" spellcheck="false" aria-label="Diff command" /></div>
             {/if}
             <div class="row">
               <span class="label">Merge tool</span>
-              <select aria-label="Merge tool" value={s.mergeTool} onchange={(e) => { s.mergeTool = (e.currentTarget as HTMLSelectElement).value; save(); }}>
-                <option value="">None</option>
-                <option value="git">Git's setting (git mergetool)</option>
-                {#each tools.filter((t) => t.merges) as t}<option value={t.id}>{t.name}{t.installed ? "" : " (not found)"}</option>{/each}
-                <option value="custom">Custom command…</option>
-              </select>
+              <Select label="Merge tool" value={s.mergeTool} onchange={(v) => { s.mergeTool = v; save(); }}
+                choices={[{ value: "", label: "None" }, { value: "git", label: "Git's setting (git mergetool)" }, ...tools.filter((t) => t.merges).map((t) => ({ value: t.id, label: t.name + (t.installed ? "" : " (not found)") })), { value: "custom", label: "Custom command…" }]} />
             </div>
             {#if s.mergeTool === "custom"}
               <div class="row"><span class="label"></span><input class="mono" bind:value={s.mergeCommand} oninput={save} placeholder="mergetool $LOCAL $BASE $REMOTE -o $MERGED" spellcheck="false" aria-label="Merge command" /></div>
@@ -381,11 +381,8 @@
             <h4>Git</h4>
             <div class="row">
               <span class="label">Fetch automatically</span>
-              <select aria-label="Fetch automatically" value={String(s.autoFetchMinutes)}
-                onchange={(e) => { s.autoFetchMinutes = Number((e.currentTarget as HTMLSelectElement).value); save(); }}>
-                <option value="0">Never</option>
-                {#each [5, 10, 15, 30, 60] as n}<option value={String(n)}>Every {n} minutes</option>{/each}
-              </select>
+              <Select label="Fetch automatically" value={s.autoFetchMinutes} onchange={(v) => { s.autoFetchMinutes = v; save(); }}
+                choices={[{ value: 0, label: "Never" }, ...[5, 10, 15, 30, 60].map((n) => ({ value: n, label: `Every ${n} minutes` }))]} />
             </div>
             <p class="hint">Open repositories are fetched quietly in the background, so the counts of commits to pull stay current. Repositories that need a password are skipped.</p>
             <label class="toggle">
@@ -661,7 +658,7 @@
 
   .row { display: flex; align-items: center; gap: 16px; margin: 8px 0; }
   .label { width: 110px; color: var(--ink-2); flex: none; }
-  .row select { width: auto; }
+  .row :global(.select) { width: auto; }
   .row input.mono { flex: 1; min-width: 0; }
   .presets { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
   .seg { display: inline-flex; background: var(--surface-3); border-radius: 8px; padding: 2px; flex-wrap: wrap; }

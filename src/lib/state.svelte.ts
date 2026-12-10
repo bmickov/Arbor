@@ -3,6 +3,8 @@
 // `app.run`, which handles busy state, errors, auth prompts and refreshes.
 
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { currentMonitor, getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { saveWindowState, StateFlags } from "@tauri-apps/plugin-window-state";
 import { SvelteSet } from "svelte/reactivity";
 import {
@@ -124,6 +126,8 @@ export interface Settings {
   uiFont: "atkinson" | "system";
   /** Interface text size in px (default 13). */
   uiSize: number;
+  /** Zoom of the whole interface, in percent (100: none). */
+  zoom: number;
   codeFont: "commit" | "system";
   /** Code and diff text size in px (default 12). */
   codeSize: number;
@@ -170,7 +174,7 @@ export interface Settings {
 }
 export const DEFAULT_SETTINGS: Settings = {
   context: 3, ignoreWhitespace: false, pullRebase: false, pullAutostash: true, splitDiff: false,
-  theme: "system", uiFont: "atkinson", uiSize: 13, codeFont: "commit", codeSize: 12, shortcuts: {},
+  theme: "system", uiFont: "atkinson", uiSize: 13, zoom: 100, codeFont: "commit", codeSize: 12, shortcuts: {},
   restoreSession: true, codeFollowsUi: true, largeDiffLines: 10000, autoFetchMinutes: 10, syntax: true, wordDiff: true, notify: true, desktopEntry: true, imageMode: "side", fileTree: false, issueLinks: [],
   diffTool: "", mergeTool: "", diffCommand: "", mergeCommand: "", pinned: {},
   commitTemplates: [], profiles: [], autoUpdate: true, skipVersion: "",
@@ -195,12 +199,47 @@ const CODE_FONTS = {
   system: '"Ubuntu Sans Mono", "Ubuntu Mono", ui-monospace, "DejaVu Sans Mono", monospace',
 };
 
+/**
+ * Zoom levels, in percent: a browser's. Zoom scales the whole interface
+ * (spacing, icons, rows and text together); the text sizes are separate
+ * settings, as in a browser or VS Code, and zooming leaves them alone.
+ */
+export const ZOOM_LEVELS = [67, 75, 80, 90, 100, 110, 125, 150, 175, 200];
+
+let zoomed = 1;
+
+/** The smallest window the layout is made for, at the default size. */
+const MIN_W = 900, MIN_H = 560;
+
+/**
+ * Zoomed in, the same window holds a smaller page: at the largest size a
+ * 900-pixel window would leave the layout under 600 pixels, where names and
+ * tabs get squeezed. So the window's smallest size grows with the zoom (and
+ * the window with it, if it's smaller), as far as the screen allows.
+ */
+async function keepRoomForLayout(zoom: number) {
+  try {
+    const win = getCurrentWindow();
+    const screen = await currentMonitor();
+    const fit = screen ? screen.workArea.size.toLogical(screen.scaleFactor) : { width: Infinity, height: Infinity };
+    await win.setMinSize(new LogicalSize(Math.min(MIN_W * Math.max(1, zoom), fit.width), Math.min(MIN_H * Math.max(1, zoom), fit.height)));
+  } catch (e) {
+    console.warn(`Couldn't set the window's smallest size: ${e}`);
+  }
+}
+
 /** Apply theme, fonts and sizes to the document. */
 export function applyAppearance(s: Settings) {
   applyTheme(s.theme);
   const root = document.documentElement.style;
+  const zoom = (s.zoom || 100) / 100;
   root.setProperty("--fs", `${s.uiSize / UI_SIZES.default}px`);
   root.setProperty("--cs", `${s.codeSize / CODE_SIZES.default}px`);
+  if (zoom !== zoomed) {
+    zoomed = zoom;
+    getCurrentWebview().setZoom(zoom).catch((e) => console.warn(`Couldn't zoom: ${e}`));
+    keepRoomForLayout(zoom);
+  }
   root.setProperty("--font-ui", UI_FONTS[s.uiFont] ?? UI_FONTS.atkinson);
   root.setProperty("--font-mono", CODE_FONTS[s.codeFont] ?? CODE_FONTS.commit);
 }
@@ -375,11 +414,23 @@ class App {
     // are pure CSS — reloading would refetch big diffs on every Ctrl+=.
   }
 
+  /** One zoom level in (1) or out (-1), as Ctrl+= and Ctrl+- do in a browser. */
+  zoomBy(step: number) {
+    const now = this.settings.zoom || 100;
+    const next = step > 0 ? ZOOM_LEVELS.find((z) => z > now) : [...ZOOM_LEVELS].reverse().find((z) => z < now);
+    this.setZoom(next ?? now);
+  }
+
+  setZoom(percent: number) {
+    this.settings.zoom = Math.min(ZOOM_LEVELS.at(-1)!, Math.max(ZOOM_LEVELS[0], Math.round(percent)));
+    this.saveSettings();
+  }
+
   setUiSize(n: number) {
     const before = this.settings.uiSize;
     this.settings.uiSize = Math.min(UI_SIZES.max, Math.max(UI_SIZES.min, Math.round(n)));
-    // Code keeps its offset from the interface size (12 vs 13 by default), so
-    // zooming with Ctrl+= / Ctrl+- scales diffs too.
+    // Code keeps its offset from the interface size (12 vs 13 by default),
+    // so it grows and shrinks with the interface text.
     if (this.settings.codeFollowsUi) {
       const d = this.settings.uiSize - before;
       this.settings.codeSize = Math.min(CODE_SIZES.max, Math.max(CODE_SIZES.min, this.settings.codeSize + d));

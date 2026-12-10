@@ -5,6 +5,7 @@
   import * as act from "../lib/actions";
   import { library } from "../lib/library.svelte";
   import { app } from "../lib/state.svelte";
+  import { clock } from "../lib/clock.svelte";
   import { menu, type MenuItem } from "../lib/ui.svelte";
   import Icon from "./Icon.svelte";
 
@@ -92,16 +93,11 @@
     menu.open(r.left, r.bottom + 4, items, "Switch branch");
   }
 
-  // "Fetched 3 min ago" for the Fetch button's tooltip; ticks every half minute.
-  let now = $state(Date.now());
-  $effect(() => {
-    const t = setInterval(() => (now = Date.now()), 30000);
-    return () => clearInterval(t);
-  });
+  // "Fetched 3 min ago" for the Fetch button's tooltip, kept current by the clock.
   const fetchedAgo = $derived.by(() => {
     const t = app.lastFetched[app.path];
     if (!t) return "";
-    const m = Math.round((now - t) / 60000);
+    const m = Math.round((clock.now - t) / 60000);
     return m < 1 ? " · fetched just now" : ` · fetched ${m} min ago`;
   });
 
