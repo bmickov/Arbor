@@ -9,6 +9,7 @@
   import CommitDetail from "./CommitDetail.svelte";
   import DiffView from "./DiffView.svelte";
   import Icon from "./Icon.svelte";
+  import Select from "./Select.svelte";
   import Splitter from "./Splitter.svelte";
 
   let cmp = $state<Comparison | null>(null);
@@ -84,12 +85,12 @@
 </script>
 
 {#snippet refSelect(value: string, which: "base" | "target", label: string)}
-  <select {value} aria-label={label} onchange={(e) => set(which, (e.currentTarget as HTMLSelectElement).value)}>
-    {#if !value}<option value="" disabled>Choose a branch…</option>{/if}
-    <optgroup label="Branches">{#each refs.local as r}<option value={r}>{r}</option>{/each}</optgroup>
-    {#if refs.remote.length}<optgroup label="Remote branches">{#each refs.remote as r}<option value={r}>{r}</option>{/each}</optgroup>{/if}
-    {#if refs.tags.length}<optgroup label="Tags">{#each refs.tags as r}<option value={r}>{r}</option>{/each}</optgroup>{/if}
-  </select>
+  <Select {value} {label} placeholder="Choose a branch…" onchange={(v) => set(which, v)}
+    choices={[
+      ...refs.local.map((r, i) => ({ value: r, label: r, group: i ? undefined : "Branches" })),
+      ...refs.remote.map((r, i) => ({ value: r, label: r, group: i ? undefined : "Remote branches" })),
+      ...refs.tags.map((r, i) => ({ value: r, label: r, group: i ? undefined : "Tags" })),
+    ]} />
 {/snippet}
 
 <div class="compare">
@@ -187,7 +188,7 @@
   .compare { height: 100%; display: flex; flex-direction: column; min-height: 0; background: var(--surface); }
   header { padding: 12px 16px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
   .pick { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .pick select { width: auto; max-width: 280px; padding: 4px 26px 4px 8px; font-weight: 600; }
+  .pick :global(.select) { width: auto; max-width: 280px; padding: 4px 26px 4px 8px; font-weight: 600; }
   .lbl { color: var(--ink-3); }
   .summary { margin: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--ink-2); }
   .summary.err { color: var(--danger); }

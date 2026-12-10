@@ -10,12 +10,13 @@
   import GraphCell from "./GraphCell.svelte";
   import Linked from "./Linked.svelte";
   import Icon from "./Icon.svelte";
+  import Select from "./Select.svelte";
   import RebaseEditor from "./RebaseEditor.svelte";
 
   // Row height and lane width follow the interface font size.
-  const scale = $derived(app.settings.uiSize / 13);
-  const ROW = $derived(Math.round(24 * scale));
-  const LANE = $derived(Math.max(9, Math.round(11 * scale)));
+  // In page pixels: zooming the interface scales them with everything else.
+  const ROW = 24;
+  const LANE = 11;
   const MAX_LANES = 14;
 
   let scroller = $state<HTMLDivElement>();
@@ -319,15 +320,16 @@
         <label><span>Author</span><input list="hist-authors" bind:value={app.historyFilter.author} placeholder="Name or email" spellcheck="false" /></label>
         <datalist id="hist-authors">{#each authors as a}<option value={a}></option>{/each}</datalist>
         <label><span>When</span>
-          <select bind:value={app.historyFilter.when}>
-            <option value="">Any time</option>
-            <option value="1">Last 24 hours</option>
-            <option value="7">Last 7 days</option>
-            <option value="30">Last 30 days</option>
-            <option value="90">Last 3 months</option>
-            <option value="365">Last year</option>
-            <option value="custom">Between dates…</option>
-          </select>
+          <Select bind:value={app.historyFilter.when} label="When"
+            choices={[
+              { value: "", label: "Any time" },
+              { value: "1", label: "Last 24 hours" },
+              { value: "7", label: "Last 7 days" },
+              { value: "30", label: "Last 30 days" },
+              { value: "90", label: "Last 3 months" },
+              { value: "365", label: "Last year" },
+              { value: "custom", label: "Between dates…" },
+            ]} />
         </label>
         {#if app.historyFilter.when === "custom"}
           <label><span>From</span><input type="date" bind:value={app.historyFilter.since} /></label>
@@ -460,8 +462,8 @@
   .filters { display: flex; flex-wrap: wrap; gap: 6px 10px; padding: 8px 10px; border-bottom: 1px solid var(--line); background: var(--surface-2); font-size: calc(var(--fs) * 12); }
   .filters label { display: flex; flex-direction: column; gap: 2px; color: var(--ink-3); font-weight: 600; flex: 1 1 130px; min-width: 0; }
   .filters label.wide { flex: 1 1 220px; }
-  .filters input, .filters select { padding: 0 7px; height: 28px; font-weight: 400; }
-  .filters select { padding-right: 26px; }
+  .filters input, .filters :global(.select) { padding: 0 7px; height: 28px; font-weight: 400; }
+  .filters :global(.select) { padding-right: 26px; }
   .fstatus { flex: 1 0 100%; display: flex; align-items: center; gap: 6px; color: var(--ink-3); min-height: 18px; }
   .fstatus .sp { flex: 1; }
   .spin { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent); animation: hspin 0.8s linear infinite; }
@@ -509,7 +511,7 @@
   /* A narrow list (small window, or a wide commit pane) gives the message
      room: author names go first (the avatar stays, with the name on hover),
      then the dates narrow. */
-  @container hlist (max-width: 560px) { .author { display: none; } .row .pill { max-width: calc(var(--fs) * 96); } }
+  @container hlist (max-width: 680px) { .author { display: none; } .row .pill { max-width: calc(var(--fs) * 96); } }
   @container hlist (max-width: 400px) { .date { width: auto; min-width: 0; } .scope { max-width: 38%; } }
   /* A wide list has room for longer branch names in the labels. */
   @container hlist (min-width: 900px) { .row .pill { max-width: calc(var(--fs) * 240); } }

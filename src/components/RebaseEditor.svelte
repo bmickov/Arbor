@@ -5,6 +5,7 @@
   import { app } from "../lib/state.svelte";
   import { dialog, menu, toasts } from "../lib/ui.svelte";
   import Icon from "./Icon.svelte";
+  import Select from "./Select.svelte";
 
   let { from, onclose }: { from: CommitRow; onclose: () => void } = $props();
 
@@ -111,9 +112,8 @@
             },
           }}>
           <span class="grip"><Icon name="grip" size={14} /></span>
-          <select bind:value={it.action} data-nodrag aria-label="Action for {it.c.short}">
-            {#each ACTIONS as a}<option value={a.id} title={a.hint}>{a.label}</option>{/each}
-          </select>
+          <Select bind:value={it.action} data-nodrag label="Action for {it.c.short}" class="action"
+            choices={ACTIONS.map((a) => ({ value: a.id, label: a.label, title: a.hint }))} />
           {#if it.action === "reword"}
             <textarea rows="3" bind:value={it.message} data-nodrag aria-label="New message"></textarea>
           {:else}
@@ -153,7 +153,7 @@
   li.line-above { box-shadow: 0 -2px 0 var(--accent); }
   li.line-below { box-shadow: 0 2px 0 var(--accent); }
   .grip { color: var(--ink-3); display: grid; }
-  select { width: 130px; flex: none; padding: 4px 26px 4px 8px; }
+  :global(.select.action) { width: 130px; flex: none; padding: 4px 26px 4px 8px; }
   .summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; gap: 6px; align-items: center; }
   textarea { flex: 1; font-size: calc(var(--fs) * 12); }
   .sha { flex: none; }

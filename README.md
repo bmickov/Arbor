@@ -509,11 +509,14 @@ Open with **Ctrl+,** or the sliders button.
   BSDs, add Arbor to the applications menu (on by default, for AppImages)
 - **Theme:** System (follows your desktop), Arbor Light, Arbor Dark, or
   **Ubuntu Dark**, which matches Ubuntu's Yaru dark style with Ubuntu orange accents
-- **Interface text:** Atkinson Hyperlegible or your system font, 10–20 px
+- **Interface text:** Atkinson Hyperlegible or your system font, 10–20 px.
+  The whole interface zooms with the size (spacing, icons, rows and the
+  history graph too), as a browser zooms; also with Ctrl+= and Ctrl+-,
+  which show the zoom level. Tooltips and drop-down lists are Arbor's own,
+  so they follow the theme and the zoom like everything else
 - **Code and diffs:** Commit Mono or your system monospace font, 9–22 px.
-  By default code scales along with the interface text, keeping the size
-  difference you set; turn off "Scale with interface text" to keep it fixed.
-  History rows and the graph scale with the interface size
+  By default code scales along with the interface, keeping the size
+  difference you set; turn off "Scale with the interface" to keep it fixed
 - **Diffs & Git:** context lines, when to ask before showing large diffs,
   syntax highlighting, changed-word highlighting, external diff and merge
   tools, ignore whitespace, side-by-side history diffs, how often to fetch

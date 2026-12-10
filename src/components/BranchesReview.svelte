@@ -5,9 +5,11 @@
   import { api, type Review, type ReviewRow } from "../lib/api";
   import * as act from "../lib/actions";
   import { fullDate, relTime } from "../lib/format";
+  import { clock } from "../lib/clock.svelte";
   import { app } from "../lib/state.svelte";
   import { toasts } from "../lib/ui.svelte";
   import Icon from "./Icon.svelte";
+  import Select from "./Select.svelte";
   import { SvelteSet } from "svelte/reactivity";
 
   type Filter = "all" | "merged" | "stale" | "gone" | "unmerged";
@@ -38,8 +40,8 @@
     load();
   });
 
-  const now = Date.now() / 1000;
-  const isStale = (r: ReviewRow) => now - r.time > staleDays * 86400;
+  // From the shared clock: a branch turns stale while the view is open.
+  const isStale = (r: ReviewRow) => clock.now / 1000 - r.time > staleDays * 86400;
   const deletable = (r: ReviewRow) => !r.isHead && !r.isBase;
 
   const rows = $derived(
@@ -102,9 +104,8 @@
       <h2>Branches Review</h2>
       <label class="base">
         compared with
-        <select value={base ?? ""} onchange={(e) => { base = (e.currentTarget as HTMLSelectElement).value; load(); }} aria-label="Base branch">
-          {#each baseChoices as b}<option value={b}>{b}</option>{/each}
-        </select>
+        <Select value={base ?? ""} onchange={(v) => { base = v; load(); }} label="Base branch"
+          choices={baseChoices.map((b) => ({ value: b, label: b }))} />
       </label>
       {#if loading}<span class="spinner" aria-label="Loading"></span>{/if}
     </div>
@@ -118,9 +119,7 @@
       </div>
       <label class="stale">
         Stale after
-        <select bind:value={staleDays} aria-label="Stale after">
-          {#each [30, 60, 90, 180, 365] as d}<option value={d}>{d} days</option>{/each}
-        </select>
+        <Select bind:value={staleDays} label="Stale after" choices={[30, 60, 90, 180, 365].map((d) => ({ value: d, label: `${d} days` }))} />
       </label>
     </div>
   </header>
@@ -193,15 +192,15 @@
   .title { display: flex; align-items: center; gap: 12px; }
   h2 { margin: 0; font-size: calc(var(--fs) * 17); }
   .base, .stale { display: flex; align-items: center; gap: 6px; color: var(--ink-3); font-size: calc(var(--fs) * 12); }
-  .base select, .stale select { width: auto; padding: 3px 26px 3px 8px; }
+  .base :global(.select), .stale :global(.select) { width: auto; padding: 3px 26px 3px 8px; }
   .tools { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
   .seg { display: flex; background: var(--surface-3); border-radius: 7px; padding: 2px; }
   .seg button { padding: 3px 10px; border-radius: 5px; font-weight: 600; color: var(--ink-2); font-size: calc(var(--fs) * 12); }
   .seg button.on { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
   .seg .n { color: var(--ink-3); font-weight: 500; margin-left: 2px; }
-  .table { flex: 1; overflow: auto; padding: 0 10px 10px; }
+  .table { flex: 1; overflow: auto; padding: 0 10px 10px; container: review / inline-size; }
   .row {
-    display: grid; grid-template-columns: 28px minmax(180px, 1.6fr) minmax(150px, 1fr) 90px minmax(140px, 1fr) minmax(150px, 1fr);
+    display: grid; grid-template-columns: 28px minmax(150px, 1.6fr) minmax(110px, 1fr) 80px minmax(110px, 1fr) minmax(120px, 1fr);
     gap: 10px; align-items: center; padding: 6px 8px; border-radius: 6px; font-size: calc(var(--fs) * 12.5);
   }
   .row:not(.head):hover { background: var(--surface-2); }
@@ -217,7 +216,8 @@
   .ab { font-variant-numeric: tabular-nums; color: var(--ink-2); }
   .up { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .gone { color: var(--warn); border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; font-size: calc(var(--fs) * 11); font-weight: 600; }
-  .last { display: flex; gap: 8px; min-width: 0; white-space: nowrap; }
+  .last { display: flex; gap: 8px; min-width: 0; white-space: nowrap; overflow: hidden; }
+  .last .faint { overflow: hidden; text-overflow: ellipsis; }
   .when.old { color: var(--warn); }
   .none { padding: 20px; text-align: center; }
   .bar { display: flex; align-items: center; gap: 8px; padding: 8px 18px; border-top: 1px solid var(--line); font-weight: 600; font-size: calc(var(--fs) * 12.5); }
@@ -225,4 +225,10 @@
   .spinner { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent); animation: spin 0.8s linear infinite; }
   @keyframes spin { to { rotate: 1turn; } }
   .up .sync { margin-left: 6px; }
+  /* Last, so it wins: a narrow pane drops the upstream column rather than
+     scrolling sideways. */
+  @container review (max-width: 720px) {
+    .row { grid-template-columns: 28px minmax(130px, 1.6fr) minmax(100px, 1fr) 70px minmax(100px, 1fr); }
+    .row > :nth-child(5) { display: none; }
+  }
 </style>

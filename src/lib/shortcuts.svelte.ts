@@ -7,10 +7,10 @@ import { api } from "./api";
 import { keyParts } from "./platform";
 import * as act from "./actions";
 import { library } from "./library.svelte";
-import { app, CODE_SIZES, UI_SIZES, type View } from "./state.svelte";
+import { app, CODE_SIZES, UI_SIZES, zoomOf, type View } from "./state.svelte";
 import { dialog, menu, toasts } from "./ui.svelte";
 
-export type Group = "General" | "Text size" | "Tabs" | "Views" | "Repository" | "Working copy" | "Remote" | "Branches & history";
+export type Group = "General" | "Zoom" | "Tabs" | "Views" | "Repository" | "Working copy" | "Remote" | "Branches & history";
 
 export interface Command {
   id: string;
@@ -52,16 +52,17 @@ export const COMMANDS: Command[] = [
   } },
   { id: "quit", label: "Quit Arbor", group: "General", keys: ["Ctrl+Q"], inInputs: true, run: () => app.quit() },
 
-  // Text size
-  { id: "ui.bigger", label: "Larger text", group: "Text size", keys: ["Ctrl+=", "Ctrl+Shift+="], inInputs: true, run: () => app.setUiSize(app.settings.uiSize + 1) },
-  { id: "ui.smaller", label: "Smaller text", group: "Text size", keys: ["Ctrl+-"], inInputs: true, run: () => app.setUiSize(app.settings.uiSize - 1) },
-  { id: "ui.reset", label: "Reset text sizes", group: "Text size", keys: ["Ctrl+0"], inInputs: true, run: () => {
+  // Zoom: the whole interface (code has its own size, which follows by default)
+  { id: "ui.bigger", label: "Zoom in", group: "Zoom", keys: ["Ctrl+=", "Ctrl+Shift+="], inInputs: true, run: () => zoomBy(1) },
+  { id: "ui.smaller", label: "Zoom out", group: "Zoom", keys: ["Ctrl+-"], inInputs: true, run: () => zoomBy(-1) },
+  { id: "ui.reset", label: "Reset zoom and code size", group: "Zoom", keys: ["Ctrl+0"], inInputs: true, run: () => {
     app.settings.codeSize = CODE_SIZES.default;
     app.settings.uiSize = UI_SIZES.default;
     app.saveSettings();
+    showZoom();
   } },
-  { id: "code.bigger", label: "Larger code text", group: "Text size", keys: ["Ctrl+Alt+="], inInputs: true, run: () => app.setCodeSize(app.settings.codeSize + 1) },
-  { id: "code.smaller", label: "Smaller code text", group: "Text size", keys: ["Ctrl+Alt+-"], inInputs: true, run: () => app.setCodeSize(app.settings.codeSize - 1) },
+  { id: "code.bigger", label: "Larger code text", group: "Zoom", keys: ["Ctrl+Alt+="], inInputs: true, run: () => app.setCodeSize(app.settings.codeSize + 1) },
+  { id: "code.smaller", label: "Smaller code text", group: "Zoom", keys: ["Ctrl+Alt+-"], inInputs: true, run: () => app.setCodeSize(app.settings.codeSize - 1) },
 
   // Tabs
   { id: "tab.close", label: "Close tab", group: "Tabs", keys: ["Ctrl+W"], inInputs: true, run: () => app.active >= 0 && app.closeTab(app.active) },
@@ -150,7 +151,21 @@ export const COMMANDS: Command[] = [
   } },
 ];
 
-export const GROUPS: Group[] = ["General", "Text size", "Tabs", "Views", "Repository", "Working copy", "Remote", "Branches & history"];
+/** Zoom with the keyboard, saying how far, as a browser does. */
+function zoomBy(step: number) {
+  app.setUiSize(app.settings.uiSize + step);
+  showZoom();
+}
+
+function showZoom() {
+  const s = app.settings.uiSize;
+  const pct = Math.round(zoomOf(app.settings) * 100);
+  const edge = s >= UI_SIZES.max ? " (the largest)" : s <= UI_SIZES.min ? " (the smallest)" : "";
+  const reset = s === UI_SIZES.default ? undefined : { label: "Reset", run: () => COMMANDS.find((c) => c.id === "ui.reset")?.run() };
+  toasts.push("info", `Zoom ${pct}%${edge}`, reset, 2000, "zoom");
+}
+
+export const GROUPS: Group[] = ["General", "Zoom", "Tabs", "Views", "Repository", "Working copy", "Remote", "Branches & history"];
 
 /** Shortcuts that can't be rebound, listed for reference. */
 export const FIXED: { label: string; keys: string }[] = [

@@ -3,6 +3,8 @@
 // `app.run`, which handles busy state, errors, auth prompts and refreshes.
 
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { currentMonitor, getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { saveWindowState, StateFlags } from "@tauri-apps/plugin-window-state";
 import { SvelteSet } from "svelte/reactivity";
 import {
@@ -195,12 +197,51 @@ const CODE_FONTS = {
   system: '"Ubuntu Sans Mono", "Ubuntu Mono", ui-monospace, "DejaVu Sans Mono", monospace',
 };
 
+/**
+ * How much the whole interface is zoomed: the interface size over its
+ * default. Everything scales together (spacing, icons, rows and text) the
+ * way a browser zooms, instead of only the text growing inside fixed boxes.
+ */
+export const zoomOf = (s: Settings) => s.uiSize / UI_SIZES.default;
+
+/** Code's own size, in the zoomed page's pixels: on screen it's the size
+ *  chosen for code, whatever the zoom. */
+export const codePx = (s: Settings) => s.codeSize / zoomOf(s);
+
+let zoomed = 1;
+
+/** The smallest window the layout is made for, at the default size. */
+const MIN_W = 900, MIN_H = 560;
+
+/**
+ * Zoomed in, the same window holds a smaller page: at the largest size a
+ * 900-pixel window would leave the layout under 600 pixels, where names and
+ * tabs get squeezed. So the window's smallest size grows with the zoom (and
+ * the window with it, if it's smaller), as far as the screen allows.
+ */
+async function keepRoomForLayout(zoom: number) {
+  try {
+    const win = getCurrentWindow();
+    const screen = await currentMonitor();
+    const fit = screen ? screen.workArea.size.toLogical(screen.scaleFactor) : { width: Infinity, height: Infinity };
+    await win.setMinSize(new LogicalSize(Math.min(MIN_W * Math.max(1, zoom), fit.width), Math.min(MIN_H * Math.max(1, zoom), fit.height)));
+  } catch (e) {
+    console.warn(`Couldn't set the window's smallest size: ${e}`);
+  }
+}
+
 /** Apply theme, fonts and sizes to the document. */
 export function applyAppearance(s: Settings) {
   applyTheme(s.theme);
   const root = document.documentElement.style;
-  root.setProperty("--fs", `${s.uiSize / UI_SIZES.default}px`);
-  root.setProperty("--cs", `${s.codeSize / CODE_SIZES.default}px`);
+  const zoom = zoomOf(s);
+  root.setProperty("--fs", "1px");
+  root.setProperty("--cs", `${codePx(s) / CODE_SIZES.default}px`);
+  if (zoom !== zoomed) {
+    zoomed = zoom;
+    getCurrentWebview().setZoom(zoom).catch((e) => console.warn(`Couldn't zoom: ${e}`));
+    keepRoomForLayout(zoom);
+  }
   root.setProperty("--font-ui", UI_FONTS[s.uiFont] ?? UI_FONTS.atkinson);
   root.setProperty("--font-mono", CODE_FONTS[s.codeFont] ?? CODE_FONTS.commit);
 }

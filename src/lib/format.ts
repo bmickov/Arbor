@@ -1,5 +1,9 @@
+import { clock } from "./clock.svelte";
+
+/** "5 min ago", "yesterday", or a date. Shown in a template, it updates on
+ *  its own as time passes (it reads the shared clock). */
 export function relTime(sec: number): string {
-  const d = Date.now() / 1000 - sec;
+  const d = clock.now / 1000 - sec;
   if (d < 60) return "just now";
   if (d < 3600) return `${Math.floor(d / 60)} min ago`;
   if (d < 86400) return `${Math.floor(d / 3600)} h ago`;

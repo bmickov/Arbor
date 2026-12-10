@@ -2,12 +2,13 @@
   // A read-only text viewer with line numbers. Only the lines in view are in
   // the DOM, so files with hundreds of thousands of lines stay fast.
   import { Highlighter, languageFor } from "../lib/highlight";
-  import { app } from "../lib/state.svelte";
+  import { app, zoomOf } from "../lib/state.svelte";
 
   let { text, path = "", line = 0 }: { text: string; path?: string; /** 1-based line to show and highlight. */ line?: number } = $props();
 
   const lines = $derived(text.replace(/\n$/, "").split("\n"));
-  const lineH = $derived(Math.round(app.settings.codeSize * 1.6));
+  // Whole pixels on screen, whatever the zoom (see codePx).
+  const lineH = $derived(Math.round(app.settings.codeSize * 1.6) / zoomOf(app.settings));
   const digits = $derived(String(lines.length).length);
   // Widest line, for the horizontal scroll width (tabs count as 4 columns).
   const widest = $derived(lines.reduce((m, l) => Math.max(m, l.length + (l.includes("\t") ? l.split("\t").length * 3 : 0)), 0));

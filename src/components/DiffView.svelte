@@ -3,7 +3,7 @@
   import { IMAGE_EXT } from "../lib/format";
   import { Highlighter, languageFor } from "../lib/highlight";
   import { markRanges, wordRanges, type Range } from "../lib/worddiff";
-  import { app } from "../lib/state.svelte";
+  import { app, zoomOf } from "../lib/state.svelte";
   import Icon from "./Icon.svelte";
   import ImageDiff from "./ImageDiff.svelte";
 
@@ -222,8 +222,9 @@
   const width = (max: number) => (String(max).length <= 4 ? "44px" : `calc(${String(max).length}ch + 12px)`);
   const gutterOld = $derived(width(diff ? diff.hunks.reduce((m, h) => Math.max(m, h.oldStart + h.oldLines), 0) : 0));
   const gutterNew = $derived(width(diff ? diff.hunks.reduce((m, h) => Math.max(m, h.newStart + h.newLines), 0) : 0));
-  const lineH = $derived(Math.round(app.settings.codeSize * 1.6));
-  const headH = $derived(Math.max(32, Math.ceil((app.settings.uiSize / 13) * 12 * 1.4) + 10));
+  // Code has its own size (see codePx); the hunk headers zoom with the interface.
+  const lineH = $derived(Math.round(app.settings.codeSize * 1.6) / zoomOf(app.settings));
+  const headH = 32;
 
   // Flattened rows: hunk index, and line (or side-by-side pair) index, -1 for the hunk header.
   const layout = $derived.by(() => {

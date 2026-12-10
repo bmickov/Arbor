@@ -35,11 +35,15 @@
     } catch {}
   });
 
-  // Keep statuses fresh while the manager is on screen.
+  // Keep statuses fresh while the manager is on screen: every 20 seconds
+  // when Arbor has focus, every minute when it's only visible.
   $effect(() => {
     library.ensure().then(() => library.refreshSummaries());
+    let ticks = 0;
     const t = setInterval(() => {
-      if (document.hasFocus() && !library.bulk) library.refreshSummaries();
+      ticks++;
+      if (document.hidden || library.bulk || (!document.hasFocus() && ticks % 3)) return;
+      library.refreshSummaries();
     }, 20000);
     const onFocus = () => library.refreshSummaries();
     window.addEventListener("focus", onFocus);
@@ -719,8 +723,9 @@
   .card span { color: var(--ink-2); font-size: calc(var(--fs) * 12); }
   .first .working { margin-top: 16px; }
 
-  @media (max-width: 1100px) {
-    /* No room for the commit message: everything else stays. */
+  @media (max-width: 780px) {
+    /* No room for the commit message: everything else stays. (Above this
+       the message still gets a few hundred pixels.) */
     .row, .colhead { grid-template-columns: 18px var(--c-name) minmax(70px, 1fr) var(--c-sync) var(--c-changes) var(--c-when); }
     .last, .col-last { display: none; }
     .col-branch .grip { display: none; }

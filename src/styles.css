@@ -114,7 +114,7 @@ button:disabled { cursor: default; opacity: 0.45; }
 .btn.ghost:hover:not(:disabled) { background: var(--surface-3); }
 .btn.small { height: 24px; padding: 0 8px; font-size: calc(var(--fs) * 12); }
 
-input[type="text"], input[type="password"], input:not([type]), textarea, select {
+input[type="text"], input[type="password"], input:not([type]), textarea, select, .select {
   font: inherit;
   color: var(--ink);
   background: var(--input-bg);
@@ -125,11 +125,11 @@ input[type="text"], input[type="password"], input:not([type]), textarea, select 
   user-select: text;
 }
 textarea { resize: none; line-height: 1.45; }
-input:focus, textarea:focus, select:focus { outline: none; border-color: var(--focus); box-shadow: 0 0 0 3px var(--accent-soft); }
+input:focus, textarea:focus, select:focus, .select:focus-visible { outline: none; border-color: var(--focus); box-shadow: 0 0 0 3px var(--accent-soft); }
 input::placeholder, textarea::placeholder { color: var(--ink-3); }
 /* Drawn here too, so a select looks like the inputs beside it rather than a
    GTK widget: a plain box with a small caret made of two gradients. */
-select {
+select, .select {
   appearance: none; -webkit-appearance: none;
   padding-right: 26px;
   background-image: linear-gradient(45deg, transparent 50%, var(--ink-3) 50%), linear-gradient(135deg, var(--ink-3) 50%, transparent 50%);
@@ -138,8 +138,8 @@ select {
   background-repeat: no-repeat;
   cursor: pointer;
 }
-select:hover:not(:disabled) { border-color: color-mix(in srgb, var(--ink-3) 60%, var(--line)); }
-select:disabled { opacity: 0.5; cursor: default; }
+select:hover:not(:disabled), .select:hover:not(:disabled) { border-color: color-mix(in srgb, var(--ink-3) 60%, var(--line)); }
+select:disabled, .select:disabled { opacity: 0.5; cursor: default; }
 /* Drawn here rather than by the toolkit: WebKitGTK paints native checkboxes
    with the desktop's GTK theme, so they came out white on dark themes. */
 input[type="checkbox"] {
@@ -238,3 +238,15 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--focus); outline-
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+/* Arbor's tooltips (src/lib/tooltip.ts): zoom and theme with the page. */
+.arbor-tip {
+  position: fixed; left: 0; top: 0; z-index: 1000; max-width: 340px;
+  padding: 4px 8px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #1f272b; color: #eef2f3; box-shadow: var(--shadow-pop);
+  font-family: var(--font-ui); font-size: calc(var(--fs) * 11.5); line-height: 1.35; font-weight: 500;
+  white-space: pre-line; overflow-wrap: anywhere; pointer-events: none;
+  opacity: 0; transition: opacity 0.08s;
+}
+.arbor-tip.on { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .arbor-tip { transition: none; } }

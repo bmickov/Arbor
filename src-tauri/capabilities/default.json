@@ -13,6 +13,8 @@
     "notification:default",
     "core:window:allow-show",
     "core:window:allow-set-fullscreen",
-    "core:window:allow-is-fullscreen"
+    "core:window:allow-is-fullscreen",
+    "core:webview:allow-set-webview-zoom",
+    "core:window:allow-set-min-size"
   ]
 }
