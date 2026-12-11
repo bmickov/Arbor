@@ -223,6 +223,14 @@ async fn revert_commit(repo: String, oid: String) -> R<git::commit::CommitResult
     blocking(move || git::commit::revert(&repo, &oid)).await
 }
 #[tauri::command]
+async fn apply_commits(repo: String, oids: Vec<String>, revert: bool) -> R<git::rebase::RebaseOutcome> {
+    blocking(move || git::rebase::apply_commits(&repo, &oids, revert)).await
+}
+#[tauri::command]
+async fn apply_file_changes(repo: String, rev: String, path: String, old_path: Option<String>, reverse: bool) -> R<()> {
+    blocking(move || git::files::apply_file_changes(&repo, &rev, &path, old_path.as_deref(), reverse)).await
+}
+#[tauri::command]
 async fn reset_to(repo: String, oid: String, mode: String) -> R<()> {
     blocking(move || git::commit::reset(&repo, &oid, &mode)).await
 }
@@ -332,12 +340,12 @@ async fn branches_review(repo: String, base: Option<String>) -> R<git::review::R
     blocking(move || git::review::branches_review(&repo, base.as_deref())).await
 }
 #[tauri::command]
-async fn compare_branches(repo: String, base: String, target: String) -> R<git::review::Comparison> {
-    blocking(move || git::review::compare(&repo, &base, &target)).await
+async fn compare_branches(repo: String, base: String, target: String, direct: Option<bool>) -> R<git::review::Comparison> {
+    blocking(move || git::review::compare(&repo, &base, &target, direct.unwrap_or(false))).await
 }
 #[tauri::command]
-async fn compare_file_diff(repo: String, base: String, target: String, path: String, settings: Option<DiffSettings>) -> R<Option<git::diff::FileDiff>> {
-    blocking(move || git::review::compare_file(&repo, &base, &target, &path, settings.unwrap_or_default())).await
+async fn compare_file_diff(repo: String, base: String, target: String, path: String, settings: Option<DiffSettings>, direct: Option<bool>) -> R<Option<git::diff::FileDiff>> {
+    blocking(move || git::review::compare_file(&repo, &base, &target, &path, settings.unwrap_or_default(), direct.unwrap_or(false))).await
 }
 #[tauri::command]
 async fn tree_at(repo: String, rev: String) -> R<Vec<git::tree::TreeEntry>> {
@@ -806,7 +814,7 @@ pub fn run() {
             get_status, diff_unstaged, diff_staged, file_at,
             stage_files, unstage_files, stage_all, unstage_all, discard_files,
             stage_lines, unstage_lines, discard_lines, resolve_conflict, conflict_file, resolve_with_content, files_with_markers, signing_settings, set_signing, verify_commit, rebase_continue, rebase_skip, rebase_abort, fold_into, stash_snapshot, stash_restore_snapshot, search_log, predict_merge, grep_tree, remotes_info, edit_remote, read_ignore, write_ignore, repo_config, set_repo_config, lfs_info, lfs_checkout, lfs_pull, lfs_track, lfs_locks, lfs_lock, tools_list, diff_tool, merge_tool, flow_config, flow_suggest, flow_init, flow_start, flow_finish, stack_list, stack_set_parent, stack_restack, stack_descendants, bisect_start, bisect_mark, bisect_reset, worktrees, add_worktree, remove_worktree, prune_worktrees, submodules, update_submodules,
-            commit, head_message, cherry_pick, revert_commit, reset_to,
+            commit, head_message, cherry_pick, revert_commit, apply_commits, apply_file_changes, reset_to,
             get_log, commit_info, tracked_files, reflog, branches_review, compare_branches, compare_file_diff,
             tree_at, file_content, export_zip, ignore_pattern, untrack_files, restore_file,
             save_commit_patch, save_changes_patch, apply_patch, get_identity, set_identity, commit_template, commit_file_diff, commit_view, commit_message, log_depth, between_head_and, file_history, blame,

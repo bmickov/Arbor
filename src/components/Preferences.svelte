@@ -341,6 +341,10 @@
             </div>
             <p class="hint">Big diffs (often generated files or lock files) show a "Show diff" button instead of loading right away.</p>
             <label class="toggle">
+              <input type="checkbox" checked={s.fullFile} onchange={() => { s.fullFile = !s.fullFile; save(); }} />
+              <span><b>Show the entire file</b><small>Every line of a changed file, not just the lines around each change. Also from the diff options button beside any diff.</small></span>
+            </label>
+            <label class="toggle">
               <input type="checkbox" checked={s.wordDiff} onchange={() => { s.wordDiff = !s.wordDiff; save(); }} />
               <span><b>Highlight changed words</b><small>Within a changed line, mark exactly which words were added or removed.</small></span>
             </label>

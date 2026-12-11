@@ -7,6 +7,7 @@
   import Composer from "./Composer.svelte";
   import ConflictView from "./ConflictView.svelte";
   import DiffView from "./DiffView.svelte";
+  import DiffOptions from "./DiffOptions.svelte";
   import FileList from "./FileList.svelte";
   import Icon from "./Icon.svelte";
   import Splitter from "./Splitter.svelte";
@@ -283,6 +284,7 @@
           {#if loading}<span class="faint">…</span>{/if}
         </div>
         <div class="factions">
+          {#if app.selectedFile.area !== "conflicted"}<DiffOptions />{/if}
           {#if app.selectedFile.area !== "conflicted" && app.settings.diffTool}
             <button class="btn small ghost" onclick={() => act.openDiffTool(entry.path, app.selectedFile!.area)} title="Open in your diff tool">Diff tool</button>
           {/if}
@@ -355,6 +357,6 @@
   .stats { font-family: var(--font-mono); font-size: calc(var(--cs) * 11); white-space: nowrap; }
   .plus { color: var(--add-ink); }
   .minus { color: var(--del-ink); }
-  .factions { display: flex; gap: 6px; }
+  .factions { display: flex; align-items: center; gap: 6px; }
   .dv { flex: 1; min-height: 0; }
 </style>

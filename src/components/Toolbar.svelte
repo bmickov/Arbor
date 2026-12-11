@@ -35,7 +35,7 @@
     const list = await items;
     if (!list) return;
     const r = group.getBoundingClientRect();
-    menu.open(r.left, r.bottom + 4, list, title);
+    menu.under(r, list, title);
   }
   const nothingToStash = $derived(!!st && !st.staged.length && !st.unstaged.length);
   const pullOff = $derived(!!app.busy || !st?.branch || noRemote || unborn);
@@ -70,7 +70,7 @@
       { label: "Close tab", hint: "Ctrl+W", action: () => app.closeTab(app.active) },
     ];
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    menu.open(r.left, r.bottom + 4, items);
+    menu.under(r, items);
   }
 
   function branchMenu(e: MouseEvent) {
@@ -90,7 +90,7 @@
       ...(remote.length > MAX ? [{ label: `${remote.length - MAX} more remote branches…`, action: () => (app.switcher = true) }] : []),
     ];
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    menu.open(r.left, r.bottom + 4, items, "Switch branch");
+    menu.under(r, items, "Switch branch");
   }
 
   // "Fetched 3 min ago" for the Fetch button's tooltip, kept current by the clock.

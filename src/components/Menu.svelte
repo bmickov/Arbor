@@ -17,7 +17,7 @@
     const r = el.getBoundingClientRect();
     pos = {
       x: Math.max(6, Math.min(menu.x, window.innerWidth - r.width - 6)),
-      y: menu.y + r.height > window.innerHeight - 6 ? Math.max(6, menu.y - r.height) : menu.y,
+      y: menu.y + r.height > window.innerHeight - 6 ? Math.max(6, (menu.flipY ?? menu.y) - r.height) : menu.y,
     };
     // A list of choices opens on the current one. (Read from a local: this
     // must not re-run, and reset, as the arrow keys move `active`.)

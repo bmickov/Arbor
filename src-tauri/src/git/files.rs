@@ -84,6 +84,53 @@ pub fn restore_file(repo_path: &str, rev: &str, path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Apply one file's changes from a commit or stash to the working copy, or
+/// take them back out (`reverse`), keeping whatever else changed in the
+/// file since. Refuses, changing nothing, when those changes are in the way.
+/// `old_path` is the file's name before the commit, when it renamed it.
+pub fn apply_file_changes(repo_path: &str, rev: &str, path: &str, old_path: Option<&str>, reverse: bool) -> Result<()> {
+    let repo = open(repo_path)?;
+    let commit = repo
+        .revparse_single(rev)
+        .and_then(|o| o.peel_to_commit())
+        .map_err(|_| Error::Msg(format!("Couldn't find the commit {rev}.")))?;
+    let short = commit.id().to_string()[..7].to_string();
+    let new = commit.tree()?;
+    let old = if commit.parent_count() > 0 { Some(commit.parent(0)?.tree()?) } else { None };
+    let mut o = DiffOptions::new();
+    o.disable_pathspec_match(true).show_binary(true).pathspec(path);
+    if let Some(p) = old_path {
+        o.pathspec(p);
+    }
+    let pair = |a: Option<&git2::Tree>, b: Option<&git2::Tree>, o: &mut DiffOptions| -> Result<Diff<'_>> {
+        let (a, b) = if reverse { (b, a) } else { (a, b) };
+        let mut d = repo.diff_tree_to_tree(a, b, Some(o))?;
+        d.find_similar(None)?;
+        Ok(d)
+    };
+    let mut diff = pair(old.as_ref(), Some(&new), &mut o)?;
+    // A new file a stash kept: it's in the stash's third parent.
+    if diff.deltas().len() == 0 && commit.parent_count() == 3 {
+        let untracked = commit.parent(2)?.tree()?;
+        diff = pair(None, Some(&untracked), &mut o)?;
+    }
+    if diff.deltas().len() == 0 {
+        return err(format!("{path} has no changes in {short}."));
+    }
+    let mut touched = vec![path.to_string()];
+    touched.extend(old_path.map(str::to_string));
+    let saved = undo::save_files(&repo, &touched)?;
+    repo.apply(&diff, ApplyLocation::WorkDir, None).map_err(|e| {
+        Error::Msg(format!(
+            "{path} has changed too much since {short} for these changes to fit ({}). Restore that version of the file instead, or make the change by hand.",
+            e.message()
+        ))
+    })?;
+    let what = if reverse { "Undo" } else { "Apply" };
+    undo::record(&repo, format!("{what} the changes to {path} from {short}"), Action::RestoreFiles { files: saved });
+    Ok(())
+}
+
 /// Save a commit as an email-style patch (what `git format-patch` writes).
 pub fn save_commit_patch(repo_path: &str, oid: &str, dest: &str) -> Result<()> {
     let repo = open(repo_path)?;

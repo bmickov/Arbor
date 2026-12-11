@@ -240,6 +240,13 @@ Click a group to expand it.
   (click a line, shift-click or drag to extend, ctrl-click to toggle)
 - Drag files between the Unstaged and Staged lists
 - Commit composer with amend, skip-hooks, and a per-repo saved draft
+- **Commit and push** in one go: the ▾ beside Commit, or Ctrl+Shift+Enter.
+  Amending a commit you already pushed asks first, then force pushes it
+- **Co-authors**, as on GitHub: the people button above the message adds
+  someone who committed here recently (or anyone) as a `Co-authored-by` line
+- **Recent messages**: the clock button above the message brings back one
+  of the last messages you committed in this repository (after an Undo, say)
+- Double-click a file to stage or unstage it
 - **Commit templates**: saved message templates (Preferences → Commits), plus
   the repository's own `commit.template`, from the Template menu
 - **Author profiles**: see who you're committing as, and switch per repository
@@ -296,6 +303,17 @@ Click a group to expand it.
   The limit is in Preferences → Diffs & Git, including "Always show"
 - File history (follows renames) and blame
 - Restore any file to how it was in a commit, or just before it
+- **One file's changes**: right-click a file in a commit to apply just its
+  changes to your working copy, or undo them there, keeping your other
+  edits to it; in a stash, apply just that file
+- **Select several commits** (Ctrl+click, Shift+click, Shift+arrows), as in
+  Fork or Tower: cherry-pick or revert them all as one operation (it pauses
+  on conflicts like a rebase, and one Undo takes it back), squash neighbours
+  into one with a message you edit, remove them, or copy their IDs. A run of
+  consecutive commits shows everything they changed together; two commits
+  anywhere show what changed from one to the other
+- **Diff options** (the sliders button beside a diff): show the entire file,
+  ignore whitespace, side by side, and how many lines around each change
 - **Browse files** at any commit, branch or tag: a folder tree with a fast file
   viewer (even for huge files), and **Export as ZIP**
 - **Find in files**: search every file's contents at that commit, branch or
@@ -518,7 +536,7 @@ Open with **Ctrl+,** or the sliders button.
   By default code scales along with the interface text, keeping the size
   difference you set; turn off "Scale with interface text" to keep it fixed.
   History rows and the graph scale with the interface text size
-- **Diffs & Git:** context lines, when to ask before showing large diffs,
+- **Diffs & Git:** context lines (or the entire file), when to ask before showing large diffs,
   syntax highlighting, changed-word highlighting, external diff and merge
   tools, ignore whitespace, side-by-side history diffs, how often to fetch
   automatically, pull with rebase, stash local changes to pull
@@ -561,6 +579,7 @@ On macOS, Ctrl in the table below is ⌘ (Command), Alt is ⌥ and Shift is ⇧.
 | Ctrl+F | Search history (on the repository list: filter it) |
 | Ctrl+Shift+C | Copy the selected commit's ID |
 | Ctrl+Enter | Commit |
+| Ctrl+Shift+Enter | Commit and push |
 | Ctrl+M | Write commit message |
 | Ctrl+Shift+A / Ctrl+Shift+U | Stage all / unstage all |
 | Ctrl+Shift+S / Ctrl+Alt+S | Stash / apply and remove the latest stash |
@@ -570,7 +589,7 @@ On macOS, Ctrl in the table below is ⌘ (Command), Alt is ⌥ and Shift is ⇧.
 | Ctrl+Shift+Y | Sync (pull, then push) |
 | Ctrl+Z | Undo the last operation |
 | Ctrl+R, F5 | Refresh |
-| Ctrl+= / Ctrl+- / Ctrl+0 | Larger / smaller / reset text (code and diffs follow, unless turned off) |
+| Ctrl+= / Ctrl+- / Ctrl+0 | Zoom in / zoom out / actual size |
 | Ctrl+Alt+= / Ctrl+Alt+- | Larger / smaller code text |
 | Ctrl+Shift+D | Side-by-side diffs in history |
 | Ctrl+\\ | Show or hide the sidebar |

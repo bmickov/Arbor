@@ -73,7 +73,7 @@
     app.selectedStash = index;
     menu.fromEvent(e, [
       { label: "Apply and remove", action: () => act.applyStash(index, true) },
-      { label: "Apply, keep in list", action: () => act.applyStash(index, false) },
+      { label: "Apply and keep", action: () => act.applyStash(index, false) },
       { label: "Go back to this point…", action: () => act.goBackToStash(oid, app.stashes.find((s) => s.oid === oid)?.message ?? "this stash") },
       { label: "New branch from stash…", action: () => act.stashToBranch(index) },
       { separator: true },
@@ -136,7 +136,7 @@
         {#snippet header()}
           <div class="actions">
             <button class="btn primary small" onclick={() => act.applyStash(sel.index, true)}><Icon name="pull" size={13} /> Apply and remove</button>
-            <button class="btn small" onclick={() => act.applyStash(sel.index, false)}>Apply, keep</button>
+            <button class="btn small" onclick={() => act.applyStash(sel.index, false)} title="Apply its changes and keep it in the list">Apply and keep</button>
             <button class="btn small" onclick={() => act.stashToBranch(sel.index)}><Icon name="branch" size={13} /> New branch</button>
             <span class="sp"></span>
             <button class="btn small danger" onclick={() => act.dropStash(sel.index)}><Icon name="discard" size={13} /> Delete…</button>

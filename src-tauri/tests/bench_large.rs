@@ -65,7 +65,7 @@ fn bench() {
     time("search text", || git::log::search(p, "all", &serde_json::from_str(r#"{"text":"ENR-500"}"#).unwrap(), 2000));
     time("search author", || git::log::search(p, "all", &serde_json::from_str(r#"{"author":"bojan"}"#).unwrap(), 2000));
     time("search path", || git::log::search(p, "all", &serde_json::from_str(&format!(r#"{{"path":"{file}"}}"#)).unwrap(), 2000));
-    time("compare base..other", || git::review::compare(p, base, other));
+    time("compare base..other", || git::review::compare(p, base, other, false));
     time("predict_merge", || git::insight::predict_merge(p, other, base));
     time("stack list", || git::stack::list(p));
     time("worktree list", || git::worktree::list(p));

@@ -85,6 +85,9 @@ pub fn ref_labels(repo: &Repository) -> Result<HashMap<Oid, Vec<RefLabel>>> {
     Ok(map)
 }
 
+/// How many lanes of the graph are sent (History draws up to 14).
+pub const GRAPH_LANES: u16 = 16;
+
 struct Lanes {
     lanes: Vec<Option<(Oid, u16)>>,
     next_color: u16,
@@ -181,6 +184,18 @@ impl Lanes {
             self.lanes.pop();
         }
         let width = segs.iter().map(|s| s[0].max(s[1])).max().unwrap_or(0).max(col as u16) + 1;
+        // History draws the first lanes only; a big project's history can run
+        // over a hundred wide (git's own does), and every row would carry them
+        // all. Lines wholly past GRAPH_LANES are left out; one crossing it
+        // keeps its end there, so it's drawn running off the edge.
+        segs.retain_mut(|s| {
+            if s[0] >= GRAPH_LANES && s[1] >= GRAPH_LANES {
+                return false;
+            }
+            s[0] = s[0].min(GRAPH_LANES);
+            s[1] = s[1].min(GRAPH_LANES);
+            true
+        });
         GraphRow { col: col as u16, color, width, segs }
     }
 }

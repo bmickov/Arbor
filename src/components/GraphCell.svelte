@@ -10,9 +10,12 @@
   const x = (i: number) => pad + i * lane + lane / 2;
   const cy = $derived(h / 2);
 
+  // A line to a lane past the last one drawn runs off the edge instead.
+  const edge = (i: number) => (i >= lanes ? lanes - 0.3 : i);
+
   function path(s: [number, number, number, number]): string {
     const [a, b, part] = s;
-    const x1 = x(a), x2 = x(b);
+    const x1 = x(edge(a)), x2 = x(edge(b));
     if (part === 0) return `M${x1} 0V${h}`;
     if (part === 1) return a === b ? `M${x1} 0V${cy}` : `M${x1} 0C${x1} ${cy * 0.9} ${x2} ${cy * 0.1} ${x2} ${cy}`;
     return a === b ? `M${x1} ${cy}V${h}` : `M${x1} ${cy}C${x1} ${cy + cy * 0.9} ${x2} ${cy + cy * 0.1} ${x2} ${h}`;
@@ -21,7 +24,7 @@
 
 <svg width={pad * 2 + lanes * lane} height={h} aria-hidden="true">
   {#each g.segs as s}
-    {#if s[0] < lanes && s[1] < lanes}
+    {#if s[0] < lanes || s[1] < lanes}
       <path d={path(s)} stroke={laneVar(s[3])} />
     {/if}
   {/each}

@@ -301,8 +301,10 @@ fn only_in(repo: &Repository, include: Oid, exclude: Oid, limit: usize) -> Resul
 
 /// The diff a comparison shows: merge base → target, or base → target when
 /// they share no history.
-fn compare_diff<'a>(repo: &'a Repository, base: Oid, target: Oid, s: super::diff::DiffSettings) -> Result<git2::Diff<'a>> {
-    let from = repo.merge_base(base, target).unwrap_or(base);
+/// What `target` changed since it split from `base` (what merging it would
+/// bring), or with `direct`, everything that differs from `base` to `target`.
+fn compare_diff<'a>(repo: &'a Repository, base: Oid, target: Oid, s: super::diff::DiffSettings, direct: bool) -> Result<git2::Diff<'a>> {
+    let from = if direct { base } else { repo.merge_base(base, target).unwrap_or(base) };
     let old = repo.find_commit(from)?.tree()?;
     let new = repo.find_commit(target)?.tree()?;
     let mut o = super::diff::options(s);
@@ -313,7 +315,7 @@ fn compare_diff<'a>(repo: &'a Repository, base: Oid, target: Oid, s: super::diff
     Ok(d)
 }
 
-pub fn compare(repo_path: &str, base: &str, target: &str) -> Result<Comparison> {
+pub fn compare(repo_path: &str, base: &str, target: &str, direct: bool) -> Result<Comparison> {
     let repo = super::open_for_reading(repo_path)?;
     let b = super::branches::resolve(&repo, base)?;
     let t = super::branches::resolve(&repo, target)?;
@@ -322,7 +324,7 @@ pub fn compare(repo_path: &str, base: &str, target: &str) -> Result<Comparison> 
     }
     let (ahead, ahead_total) = only_in(&repo, t, b, 500)?;
     let (behind, behind_total) = only_in(&repo, b, t, 500)?;
-    let diff = compare_diff(&repo, b, t, Default::default())?;
+    let diff = compare_diff(&repo, b, t, Default::default(), direct)?;
     let mut files = vec![];
     for i in 0..diff.deltas().len() {
         files.push(super::diff::file_diff(&diff, i, false, None)?);
@@ -340,11 +342,11 @@ pub fn compare(repo_path: &str, base: &str, target: &str) -> Result<Comparison> 
 }
 
 /// One file's diff within a comparison.
-pub fn compare_file(repo_path: &str, base: &str, target: &str, path: &str, s: super::diff::DiffSettings) -> Result<Option<super::diff::FileDiff>> {
+pub fn compare_file(repo_path: &str, base: &str, target: &str, path: &str, s: super::diff::DiffSettings, direct: bool) -> Result<Option<super::diff::FileDiff>> {
     let repo = super::open_for_reading(repo_path)?;
     let b = super::branches::resolve(&repo, base)?;
     let t = super::branches::resolve(&repo, target)?;
-    let diff = compare_diff(&repo, b, t, s)?;
+    let diff = compare_diff(&repo, b, t, s, direct)?;
     for i in 0..diff.deltas().len() {
         let d = diff.get_delta(i).unwrap();
         let p = d.new_file().path().or(d.old_file().path()).map(|p| p.to_string_lossy().to_string());

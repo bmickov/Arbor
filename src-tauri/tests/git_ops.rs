@@ -1101,16 +1101,21 @@ fn compare_two_branches() {
     r.write("h.txt", "h\n");
     r.commit_all("main moved on");
 
-    let c = git::review::compare(&r.path, "main", "feature").unwrap();
+    let c = git::review::compare(&r.path, "main", "feature", false).unwrap();
     assert_eq!(c.ahead.iter().map(|x| x.summary.as_str()).collect::<Vec<_>>(), vec!["feature 2", "feature 1"]);
     assert_eq!(c.behind.iter().map(|x| x.summary.as_str()).collect::<Vec<_>>(), vec!["main moved on"]);
     // Files are what feature brings (since the merge base), not main's own change.
     let mut files: Vec<_> = c.files.iter().map(|f| f.path.as_str()).collect();
     files.sort();
     assert_eq!(files, vec!["f.txt", "g.txt"]);
-    let d = git::review::compare_file(&r.path, "main", "feature", "f.txt", Default::default()).unwrap().unwrap();
+    let d = git::review::compare_file(&r.path, "main", "feature", "f.txt", Default::default(), false).unwrap().unwrap();
     assert_eq!((d.additions, d.deletions), (1, 1));
-    assert!(git::review::compare(&r.path, "main", "main").is_err());
+    assert!(git::review::compare(&r.path, "main", "main", false).is_err());
+    // Directly: main's own change counts too (as removed, going to feature).
+    let c = git::review::compare(&r.path, "main", "feature", true).unwrap();
+    let mut files: Vec<_> = c.files.iter().map(|f| (f.path.as_str(), f.status)).collect();
+    files.sort();
+    assert_eq!(files, vec![("f.txt", "modified"), ("g.txt", "added"), ("h.txt", "deleted")]);
 }
 
 #[test]
@@ -2891,4 +2896,153 @@ fn file_history_finds_old_name_changes_merged_after_the_rename() {
             ("Add old.txt".to_string(), "old.txt".to_string()),
         ]
     );
+}
+
+#[test]
+fn cherry_pick_and_revert_several_commits_at_once() {
+    let r = Repo::new();
+    r.write("a.txt", "a\n");
+    r.write("f.txt", "base\n");
+    r.commit_all("base");
+    r.git(&["checkout", "-q", "-b", "side"]);
+    for (n, file) in [("one", "1.txt"), ("two", "2.txt"), ("three", "3.txt")] {
+        r.write(file, &format!("{n}\n"));
+        r.git(&["add", "-A"]);
+        r.git(&["-c", "user.name=Someone Else", "-c", "user.email=else@example.com", "commit", "-q", "-m", n]);
+    }
+    let side: Vec<String> = r.git(&["log", "--format=%H", "-3", "--reverse"]).lines().map(str::to_string).collect();
+    r.git(&["checkout", "-q", "main"]);
+    r.write("a.txt", "a on main\n");
+    r.commit_all("main change");
+    let before = r.git(&["rev-parse", "HEAD"]).trim().to_string();
+
+    // Picked oldest first, keeping their authors; one Undo takes them all back.
+    let out = git::rebase::apply_commits(&r.path, &[side[0].clone(), side[2].clone()], false).unwrap();
+    assert_eq!(out.result, "rebased");
+    assert_eq!(r.subjects(), vec!["three", "one", "main change", "base"]);
+    assert_eq!(r.git(&["log", "-1", "--format=%an"]).trim(), "Someone Else");
+    assert!(!Path::new(&r.path).join("2.txt").exists());
+    assert_eq!(r.git(&["symbolic-ref", "--short", "HEAD"]).trim(), "main");
+    git::undo::undo(&r.path).unwrap();
+    assert_eq!(r.git(&["rev-parse", "HEAD"]).trim(), before);
+
+    // Reverting several, newest first, makes one revert commit each, by you.
+    r.write("a.txt", "a\nmore\n");
+    r.commit_all("more");
+    r.write("b.txt", "b\n");
+    r.commit_all("add b");
+    let mine: Vec<String> = r.git(&["log", "--format=%H", "-2"]).lines().map(str::to_string).collect();
+    let out = git::rebase::apply_commits(&r.path, &mine, true).unwrap();
+    assert_eq!(out.result, "rebased");
+    assert_eq!(&r.subjects()[..2], &["Revert \"more\"".to_string(), "Revert \"add b\"".to_string()]);
+    assert!(r.git(&["log", "-1", "--format=%B"]).contains(&format!("This reverts commit {}.", mine[1])));
+    assert_eq!(r.git(&["log", "-1", "--format=%an"]).trim(), "Test");
+    assert_eq!(r.read("a.txt"), "a on main\n");
+    assert!(!Path::new(&r.path).join("b.txt").exists());
+
+    // A conflict pauses it; Continue finishes, and the banner knows where it is.
+    r.write("f.txt", "changed on main\n");
+    r.commit_all("main edits f");
+    r.git(&["checkout", "-q", "side"]);
+    r.write("f.txt", "changed on side\n");
+    r.commit_all("side edits f");
+    r.write("4.txt", "4\n");
+    r.commit_all("four");
+    let two: Vec<String> = r.git(&["log", "--format=%H", "-2", "--reverse"]).lines().map(str::to_string).collect();
+    r.git(&["checkout", "-q", "main"]);
+    let out = git::rebase::apply_commits(&r.path, &two, false).unwrap();
+    assert_eq!(out.result, "conflicts");
+    let info = git::status::status(&r.path).unwrap().paused_rebase.unwrap();
+    assert_eq!((info.step, info.total, info.label.as_str()), (1, 2, "Cherry-pick 2 commits into main"));
+    git::conflict::resolve_with_content(&r.path, "f.txt", "both\n").unwrap();
+    assert_eq!(git::rebase::continue_rebase(&r.path).unwrap().result, "rebased");
+    assert_eq!(&r.subjects()[..2], &["four".to_string(), "side edits f".to_string()]);
+    assert_eq!(r.read("f.txt"), "both\n");
+    assert!(r.git(&["status", "--porcelain"]).trim().is_empty());
+
+    // Reverting a commit whose changes later commits built on pauses too, as a revert.
+    let edit = r.git(&["log", "--format=%H", "-1", "--grep=main edits f"]).trim().to_string();
+    let out = git::rebase::apply_commits(&r.path, &[edit], true).unwrap();
+    assert_eq!(out.result, "conflicts");
+    assert!(!Path::new(&r.path).join(".git/REVERT_HEAD").exists());
+    git::merge::abort(&r.path).unwrap();
+    assert!(r.git(&["status", "--porcelain"]).trim().is_empty());
+
+    // Merge commits and a dirty working copy are refused up front.
+    r.write("a.txt", "dirty\n");
+    assert!(git::rebase::apply_commits(&r.path, &two, false).is_err());
+}
+
+#[test]
+fn apply_or_undo_one_files_changes_from_a_commit_or_stash() {
+    let r = Repo::new();
+    r.write("f.txt", &lines(10));
+    r.write("g.txt", "g\n");
+    r.commit_all("base");
+    r.write("f.txt", &lines(10).replace("line 2\n", "line two\n"));
+    r.write("g.txt", "g changed\n");
+    r.commit_all("edit f and g");
+    let c = r.git(&["rev-parse", "HEAD"]).trim().to_string();
+
+    // Undo just f's changes, keeping an unrelated edit further down the file.
+    r.write("f.txt", &lines(10).replace("line 2\n", "line two\n").replace("line 9\n", "line nine\n"));
+    git::files::apply_file_changes(&r.path, &c, "f.txt", None, true).unwrap();
+    assert_eq!(r.read("f.txt"), lines(10).replace("line 9\n", "line nine\n"));
+    assert_eq!(r.read("g.txt"), "g changed\n");
+    // …and apply them again; Undo puts the file back as it was before.
+    git::files::apply_file_changes(&r.path, &c, "f.txt", None, false).unwrap();
+    assert_eq!(r.read("f.txt"), lines(10).replace("line 2\n", "line two\n").replace("line 9\n", "line nine\n"));
+    git::undo::undo(&r.path).unwrap();
+    assert_eq!(r.read("f.txt"), lines(10).replace("line 9\n", "line nine\n"));
+
+    // Changes that no longer fit are refused, and nothing changes.
+    r.write("f.txt", "something else entirely\n");
+    assert!(git::files::apply_file_changes(&r.path, &c, "f.txt", None, true).is_err());
+    assert_eq!(r.read("f.txt"), "something else entirely\n");
+    r.git(&["checkout", "--", "f.txt"]);
+
+    // From a stash: one file's changes, and a new file it kept.
+    r.write("g.txt", "g from stash\n");
+    r.write("new.txt", "new\n");
+    git::stash::save(&r.path, Some("wip"), true, false, false).unwrap();
+    let stash = r.git(&["rev-parse", "stash@{0}"]).trim().to_string();
+    assert_eq!(r.read("g.txt"), "g changed\n");
+    git::files::apply_file_changes(&r.path, &stash, "g.txt", None, false).unwrap();
+    assert_eq!(r.read("g.txt"), "g from stash\n");
+    assert!(!Path::new(&r.path).join("new.txt").exists());
+    git::files::apply_file_changes(&r.path, &stash, "new.txt", None, false).unwrap();
+    assert_eq!(r.read("new.txt"), "new\n");
+    // The stash is still there.
+    assert_eq!(git::stash::list(&r.path).unwrap().len(), 1);
+}
+
+#[test]
+fn very_wide_histories_send_only_the_lanes_history_draws() {
+    let r = Repo::new();
+    r.write("f.txt", "base\n");
+    r.commit_all("base");
+    // Every branch's newest commit comes before any of their first ones, so
+    // each needs a lane of its own at once: 24 side by side.
+    let commit_at = |msg: &str, t: u64| {
+        r.git(&["add", "-A"]);
+        let date = format!("{t} +0000");
+        let out = Command::new("git").args(["commit", "-q", "-m", msg]).current_dir(&r.path)
+            .env("GIT_COMMITTER_DATE", &date).env("GIT_AUTHOR_DATE", &date).output().unwrap();
+        assert!(out.status.success());
+    };
+    for i in 0..24u64 {
+        r.git(&["checkout", "-q", "-b", &format!("b{i}"), "main"]);
+        r.write(&format!("{i}.txt"), "x\n");
+        commit_at(&format!("start {i}"), 1_700_000_000 + i);
+        r.write(&format!("{i}.txt"), "y\n");
+        commit_at(&format!("finish {i}"), 1_700_100_000 + i);
+    }
+    let log = git::log::log(&r.path, "all", 100).unwrap();
+    let cap = git::log::GRAPH_LANES;
+    // The true width is kept (History caps what it draws by it)...
+    assert!(log.rows.iter().any(|row| row.graph.width > cap));
+    // ...but no line goes past the lanes that are drawn, and lines from
+    // beyond them end at the edge.
+    assert!(log.rows.iter().all(|row| row.graph.segs.iter().all(|s| s[0] <= cap && s[1] <= cap)));
+    assert!(log.rows.iter().any(|row| row.graph.segs.iter().any(|s| s[0] == cap || s[1] == cap)));
 }

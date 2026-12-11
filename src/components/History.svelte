@@ -12,6 +12,8 @@
   import Icon from "./Icon.svelte";
   import Select from "./Select.svelte";
   import RebaseEditor from "./RebaseEditor.svelte";
+  import MultiCommits from "./MultiCommits.svelte";
+  import { SvelteSet } from "svelte/reactivity";
 
   // Row height and lane width follow the interface font size.
   // Row height and lane width follow the interface font size (zoom scales
@@ -207,12 +209,82 @@
     wasFiltering = f;
   });
 
+  // Several commits picked with Ctrl+click or Shift+click (as in Fork or
+  // Tower), on top of the selected one, which stays the keyboard's cursor.
+  // A Shift range runs from `rangeFrom` to the cursor.
+  const picked = new SvelteSet<string>();
+  let rangeFrom: string | null = null;
+  const pickedRows = $derived(picked.size > 1 ? rows.filter((r) => picked.has(r.oid)) : []);
+  // Another repository, branch selection or search starts afresh, and so
+  // does a new HEAD (after cherry-picking the selection, say: the new
+  // commits are what you want to see).
+  $effect(() => {
+    void app.path;
+    void app.scope;
+    void filtering;
+    void head;
+    untrack(() => {
+      picked.clear();
+      rangeFrom = null;
+    });
+  });
+  // Commits that left the list (rewritten, say) leave the selection too.
+  $effect(() => {
+    const here = new Set(rows.map((r) => r.oid));
+    untrack(() => {
+      for (const o of [...picked]) if (!here.has(o)) picked.delete(o);
+      if (picked.size === 1) picked.clear();
+    });
+  });
+
+  function pickRange(to: number) {
+    const from = rows.findIndex((r) => r.oid === (rangeFrom ?? app.selectedCommit));
+    if (from < 0) return false;
+    rangeFrom = rows[from].oid;
+    picked.clear();
+    for (let k = Math.min(from, to); k <= Math.max(from, to); k++) picked.add(rows[k].oid);
+    if (picked.size === 1) picked.clear();
+    app.selectedCommit = rows[to].oid;
+    return true;
+  }
+
+  function clickRow(e: MouseEvent, i: number) {
+    const row = rows[i];
+    if (e.shiftKey && pickRange(i)) return;
+    if (e.ctrlKey || e.metaKey) {
+      if (!picked.size && app.selectedCommit && app.selectedCommit !== row.oid) picked.add(app.selectedCommit);
+      if (picked.has(row.oid)) picked.delete(row.oid);
+      else picked.add(row.oid);
+      rangeFrom = row.oid;
+      if (picked.has(row.oid)) app.selectedCommit = row.oid;
+      else if (picked.size) app.selectedCommit = [...picked].at(-1)!;
+      if (picked.size === 1) picked.clear();
+      return;
+    }
+    picked.clear();
+    rangeFrom = null;
+    app.selectedCommit = row.oid;
+  }
+
+  function onlyOne(oid: string) {
+    picked.clear();
+    rangeFrom = null;
+    app.selectedCommit = oid;
+    const i = rows.findIndex((r) => r.oid === oid);
+    if (i >= 0) show(i, true);
+  }
+
   // Select the head commit when nothing is selected.
   $effect(() => {
     if (!app.selectedCommit && rows.length) app.selectedCommit = rows.find((r) => r.oid === head)?.oid ?? rows[0].oid;
   });
 
   function key(e: KeyboardEvent) {
+    if (e.key === "Escape" && picked.size) {
+      e.preventDefault();
+      if (app.selectedCommit) onlyOne(app.selectedCommit);
+      return;
+    }
     const page = Math.max(1, Math.floor((scroller?.clientHeight || viewH) / ROW) - 1);
     const step: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: page, PageUp: -page, End: Infinity, Home: -Infinity };
     if (!(e.key in step) || e.altKey || e.ctrlKey || e.metaKey) return;
@@ -220,10 +292,13 @@
     if (!rows.length) return;
     const i = rows.findIndex((r) => r.oid === app.selectedCommit);
     const j = Math.max(0, Math.min(rows.length - 1, (i < 0 ? 0 : i) + step[e.key]));
-    if (rows[j]) {
-      app.selectedCommit = rows[j].oid;
-      show(j, false);
-    }
+    if (!rows[j]) return;
+    // Shift extends the selection, as in any list.
+    if (e.shiftKey && pickRange(j)) return show(j, false);
+    picked.clear();
+    rangeFrom = null;
+    app.selectedCommit = rows[j].oid;
+    show(j, false);
   }
 
   // A commit many branches point at would push its message off the row:
@@ -245,7 +320,7 @@
       action: () => (l.kind === "tag" ? act.selectCommit(oid) : act.showHistory(l.name)),
     }));
     if (rest.length > 40) items.push({ label: `${rest.length - 40} more`, disabled: true });
-    menu.open(r.left, r.bottom + 2, items, "Also here");
+    menu.under(r, items, "Also here");
   }
 
   function pillKind(l: RefLabel) {
@@ -283,7 +358,7 @@
   function scopeMenu(e: MouseEvent) {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const set = (s: string) => app.setScope(s);
-    menu.open(r.left, r.bottom + 4, [
+    menu.under(r, [
       { label: "All branches", hint: app.scope === "all" ? "current" : undefined, action: () => set("all") },
       { label: "Current branch only", hint: app.scope === "head" ? "current" : undefined, action: () => set("head") },
       { separator: true },
@@ -356,12 +431,17 @@
           {@const pills = pillsFor(row.refs)}
           {@const i = first + k}
           {@const canMove = rewritableIds.has(row.oid)}
-          <div class="row" class:sel={app.selectedCommit === row.oid} class:headrow={row.oid === head}
+          <div class="row" class:sel={app.selectedCommit === row.oid || picked.has(row.oid)} class:cursor={picked.size > 1 && app.selectedCommit === row.oid} class:headrow={row.oid === head}
             class:line-above={dropLine?.oid === row.oid && !dropLine.below} class:line-below={dropLine?.oid === row.oid && dropLine.below}
-            style:top="{i * ROW}px" role="option" aria-selected={app.selectedCommit === row.oid} tabindex="-1"
-            onclick={() => (app.selectedCommit = row.oid)}
+            style:top="{i * ROW}px" role="option" aria-selected={app.selectedCommit === row.oid || picked.has(row.oid)} tabindex="-1"
+            onclick={(e) => clickRow(e, i)}
             onkeydown={() => {}}
-            oncontextmenu={(e) => { app.selectedCommit = row.oid; act.commitMenu(e, row, (c) => (rebaseFrom = c)); }}
+            oncontextmenu={(e) => {
+              if (picked.size > 1 && picked.has(row.oid)) return act.commitsMenu(e, pickedRows);
+              picked.clear();
+              app.selectedCommit = row.oid;
+              act.commitMenu(e, row, (c) => (rebaseFrom = c));
+            }}
             use:draggable={() => ({ payload: { kind: "commit", oid: row.oid, summary: row.summary }, label: `${row.short} ${row.summary}` })}
             use:dropTarget={{
               accepts: (p) => canReorder(p, row),
@@ -426,7 +506,9 @@
   <div class="splitter" role="separator" aria-orientation="vertical" title="Drag to resize · double-click to reset" onpointerdown={startResize} ondblclick={() => (app.layout.listW = 55)}></div>
 
   <div class="detail">
-    {#if app.selectedCommit}
+    {#if pickedRows.length > 1}
+      <MultiCommits rows={pickedRows} onpick={onlyOne} />
+    {:else if app.selectedCommit}
       <CommitDetail oid={app.selectedCommit} />
     {:else}
       <div class="empty"><div><span class="glyph"><Icon name="commit" size={22} /></span><strong>Select a commit</strong>Its message and changes appear here.</div></div>
@@ -479,6 +561,8 @@
   }
   .row:hover { background: var(--surface-2); }
   .row.sel { background: var(--sel); }
+  /* In a multiple selection, the one the arrow keys move from. */
+  .row.cursor { box-shadow: inset 2px 0 0 var(--accent); }
   .row.headrow .summary { font-weight: 700; }
   .row:global(.drop-over) { box-shadow: none !important; background: transparent !important; }
   .row.line-above::before, .row.line-below::after {
@@ -513,7 +597,7 @@
   /* A narrow list (small window, or a wide commit pane) gives the message
      room: author names go first (the avatar stays, with the name on hover),
      then the dates narrow. */
-  @container hlist (max-width: 680px) { .author { display: none; } .row .pill { max-width: calc(var(--fs) * 96); } }
+  @container hlist (max-width: 680px) { .author { display: none; } .row .pill { max-width: calc(var(--fs) * 124); } }
   @container hlist (max-width: 400px) { .date { width: auto; min-width: 0; } .scope { max-width: 38%; } }
   /* A wide list has room for longer branch names in the labels. */
   @container hlist (min-width: 900px) { .row .pill { max-width: calc(var(--fs) * 240); } }

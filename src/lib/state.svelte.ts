@@ -117,6 +117,8 @@ const TABS_KEY = "arbor.tabs";
 const SETTINGS_KEY = "arbor.settings";
 export interface Settings {
   context: number;
+  /** Diffs show the whole file around the changes, not just `context` lines. */
+  fullFile: boolean;
   ignoreWhitespace: boolean;
   pullRebase: boolean;
   /** Put uncommitted changes aside before pulling and back afterwards. */
@@ -173,7 +175,7 @@ export interface Settings {
   skipVersion: string;
 }
 export const DEFAULT_SETTINGS: Settings = {
-  context: 3, ignoreWhitespace: false, pullRebase: false, pullAutostash: true, splitDiff: false,
+  context: 3, fullFile: false, ignoreWhitespace: false, pullRebase: false, pullAutostash: true, splitDiff: false,
   theme: "system", uiFont: "atkinson", uiSize: 13, zoom: 100, codeFont: "commit", codeSize: 12, shortcuts: {},
   restoreSession: true, codeFollowsUi: true, largeDiffLines: 10000, autoFetchMinutes: 10, syntax: true, wordDiff: true, notify: true, desktopEntry: true, imageMode: "side", fileTree: false, issueLinks: [],
   diffTool: "", mergeTool: "", diffCommand: "", mergeCommand: "", pinned: {},
@@ -303,6 +305,8 @@ class App {
   /** Times (ms) of requests from shortcuts, picked up by the views even if
    *  they mount just after: commit, focus the commit summary, focus search. */
   commitRequest = $state(0);
+  /** Commit, then push (Ctrl+Shift+Enter). */
+  commitPushRequest = $state(0);
   focusComposer = $state(0);
   focusSearch = $state(0);
   /** Set to focus the repository list's filter box. */
@@ -392,7 +396,9 @@ class App {
   }
 
   get diffSettings(): DiffSettings {
-    return { context: this.settings.context, ignoreWhitespace: this.settings.ignoreWhitespace, maxLines: this.settings.largeDiffLines };
+    // The whole file is as many lines of context as any file could have.
+    const context = this.settings.fullFile ? 1_000_000 : this.settings.context;
+    return { context, ignoreWhitespace: this.settings.ignoreWhitespace, maxLines: this.settings.largeDiffLines };
   }
 
   /** Large diffs the user chose to show this session ("repo|commit or area|path"). */

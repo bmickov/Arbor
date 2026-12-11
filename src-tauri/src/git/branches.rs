@@ -38,6 +38,17 @@ pub struct Remote {
     pub branches: Vec<RemoteBranch>,
 }
 
+/// What a tag's message says, for its tooltip: without the signature block
+/// signed tags carry (kilobytes each, and a big project has a thousand
+/// tags, all sent on every refresh), and not more than a screenful.
+fn tag_note(m: &str) -> String {
+    let text = m.split("-----BEGIN ").next().unwrap_or(m).trim();
+    match text.char_indices().nth(600) {
+        Some((i, _)) => format!("{}…", text[..i].trim_end()),
+        None => text.to_string(),
+    }
+}
+
 #[derive(Serialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Tag {
@@ -165,7 +176,7 @@ fn build_refs(repo: &Repository) -> Result<Refs> {
             name: name.to_string(),
             oid: obj.id().to_string(),
             annotated: tag_obj.is_some(),
-            message: tag_obj.and_then(|t| t.message().ok().flatten().map(|m| m.trim().to_string())),
+            message: tag_obj.and_then(|t| t.message().ok().flatten().map(tag_note)),
         });
     }
     tags.sort_by(|a, b| natural_cmp(&b.name, &a.name));

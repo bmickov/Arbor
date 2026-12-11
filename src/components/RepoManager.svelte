@@ -172,7 +172,7 @@
 
   function addMenu(e: MouseEvent) {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    menu.open(r.left, r.bottom + 4, [
+    menu.under(r, [
       { label: "Add existing repositories…", action: () => library.addFolders() },
       { label: "Find repositories in a folder…", action: () => library.scanFolder() },
       { separator: true },

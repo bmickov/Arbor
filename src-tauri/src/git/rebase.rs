@@ -48,6 +48,22 @@ fn pick_tree(repo: &Repository, c: &Commit, onto: &Commit) -> Result<Option<Oid>
     Ok(Some(idx.write_tree_to(repo)?))
 }
 
+/// Tree produced by undoing `c`'s changes on top of `onto`; None when that conflicts.
+fn revert_tree(repo: &Repository, c: &Commit, onto: &Commit) -> Result<Option<Oid>> {
+    if c.parent_count() != 1 {
+        return err(format!(
+            "{} {}. Revert it on its own, choosing which side to keep.",
+            short(c.id()),
+            if c.parent_count() == 0 { "is the first commit" } else { "is a merge commit" }
+        ));
+    }
+    let mut idx = repo.revert_commit(c, onto, 0, None)?;
+    if idx.has_conflicts() {
+        return Ok(None);
+    }
+    Ok(Some(idx.write_tree_to(repo)?))
+}
+
 enum Replayed {
     Done(Oid),
     /// Step `at` conflicts on top of `current`.
@@ -74,6 +90,8 @@ fn step_message(step: &Step, c: &Commit, cur: Option<&Commit>) -> Result<String>
             (_, _, Some(cur)) => cur.message().unwrap_or("").to_string(),
             _ => c.message().unwrap_or("").to_string(),
         },
+        // As `git revert` words it.
+        "revert" => format!("Revert \"{}\"\n\nThis reverts commit {}.\n", super::summary(c), c.id()),
         _ => c.message().unwrap_or("").to_string(),
     })
 }
@@ -88,6 +106,13 @@ fn commit_step(repo: &Repository, step: &Step, c: &Commit, cur: &Commit, tree: O
         let parents: Vec<Commit> = cur.parents().collect();
         let prefs: Vec<&Commit> = parents.iter().collect();
         super::sign::create(repo, None, &cur.author(), &sig, &msg, &tree, &prefs, signing)?
+    } else if step.action == "revert" {
+        if tree.id() == cur.tree_id() {
+            // Nothing left to undo (it was undone already): skip it.
+            return Ok(None);
+        }
+        // A revert is new work: it's yours, not the original author's.
+        super::sign::create(repo, None, &sig, &sig, &msg, &tree, &[cur], signing)?
     } else {
         if tree.id() == cur.tree_id() && c.parent_count() == 1 && c.tree_id() != c.parent(0)?.tree_id() {
             // Its changes are already there; skip it like git does.
@@ -133,6 +158,18 @@ fn replay(repo: &Repository, onto: Option<Commit>, steps: &[Step], mut replayed_
                     continue;
                 }
                 let Some(tree) = pick_tree(repo, &c, &cur)? else {
+                    return Ok(Replayed::Conflict { at, current: cur.id(), replayed_any });
+                };
+                if let Some(next) = commit_step(repo, step, &c, &cur, tree, signing)? {
+                    current = Some(repo.find_commit(next)?);
+                    replayed_any = true;
+                }
+            }
+            "revert" => {
+                let Some(cur) = current.clone() else {
+                    return err("There's no commit to revert on top of.");
+                };
+                let Some(tree) = revert_tree(repo, &c, &cur)? else {
                     return Ok(Replayed::Conflict { at, current: cur.id(), replayed_any });
                 };
                 if let Some(next) = commit_step(repo, step, &c, &cur, tree, signing)? {
@@ -236,10 +273,15 @@ fn pause(repo: &Repository, p: Paused, current: Oid) -> Result<RebaseOutcome> {
     repo.checkout_tree(cur.as_object(), Some(&mut co))?;
     repo.set_head_detached(current)?;
     let c = repo.find_commit(oid(&p.step.oid)?)?;
-    let mut opts = git2::CherrypickOptions::new();
-    repo.cherrypick(&c, Some(&mut opts))?;
-    // Git's own cherry-pick state would make this look like a cherry-pick.
-    for f in ["CHERRY_PICK_HEAD", "MERGE_MSG"] {
+    if p.step.action == "revert" {
+        repo.revert(&c, None)?;
+    } else {
+        let mut opts = git2::CherrypickOptions::new();
+        repo.cherrypick(&c, Some(&mut opts))?;
+    }
+    // Git's own cherry-pick or revert state would make this look like one of
+    // those: Arbor's banner, with Continue, Skip and Abort, takes over.
+    for f in ["CHERRY_PICK_HEAD", "REVERT_HEAD", "MERGE_MSG"] {
         let _ = std::fs::remove_file(repo.path().join(f));
     }
     std::fs::write(repo.path().join("REBASE_HEAD"), format!("{}\n", c.id()))?;
@@ -426,6 +468,38 @@ pub fn rebase_branch(repo_path: &str, branch: &str, onto: &str) -> Result<Rebase
         checkout_branch(repo_path, branch)?;
     }
     rebase(repo_path, onto)
+}
+
+/// Copy several commits onto the current branch (oldest first), or undo
+/// several (`revert`, newest first), as one operation: a conflict pauses it
+/// like a rebase, and one Undo takes all of it back.
+pub fn apply_commits(repo_path: &str, oids: &[String], revert: bool) -> Result<RebaseOutcome> {
+    let repo = open(repo_path)?;
+    if repo.state() != git2::RepositoryState::Clean {
+        return err("Finish or abort the operation in progress first.");
+    }
+    require_not_paused(&repo)?;
+    require_tracked_clean(&repo, if revert { "revert commits" } else { "cherry-pick commits" })?;
+    if oids.is_empty() {
+        return err("Select the commits first.");
+    }
+    let head = repo.head()?.peel_to_commit()?;
+    let action = if revert { "revert" } else { "pick" };
+    let steps: Vec<Step> = oids.iter().map(|o| Step { oid: o.clone(), action: action.into(), message: None }).collect();
+    // Every commit must exist before anything moves.
+    for s in &steps {
+        repo.find_commit(oid(&s.oid)?)?;
+    }
+    let n = steps.len();
+    let here = head_branch(&repo).unwrap_or_else(|| short(head.id()));
+    let label = match (revert, n) {
+        (false, 1) => format!("Cherry-pick into {here}"),
+        (false, _) => format!("Cherry-pick {n} commits into {here}"),
+        (true, 1) => "Revert a commit".to_string(),
+        (true, _) => format!("Revert {n} commits"),
+    };
+    let reflog = if revert { "revert" } else { "cherry-pick" };
+    start(&repo, label, here, Some(head), steps, reflog)
 }
 
 /// Commits after `base` up to HEAD along first parents, oldest first.

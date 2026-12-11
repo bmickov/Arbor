@@ -34,6 +34,7 @@
   import { app } from "../lib/state.svelte";
   import { menu, toasts } from "../lib/ui.svelte";
   import DiffView from "./DiffView.svelte";
+  import DiffOptions from "./DiffOptions.svelte";
   import Icon from "./Icon.svelte";
   import Splitter from "./Splitter.svelte";
   import Linked from "./Linked.svelte";
@@ -147,15 +148,21 @@
     const f = info?.files.find((x) => x.path === path);
     const short = info?.short ?? oid.slice(0, 7);
     // Stashes are commits too, but "restore" there means applying the stash.
-    const isStash = !!info && info.parents.length === 3;
+    const isStash = stash || (!!info && info.parents.length === 3);
     const link = isStash ? null : act.hostLink(oid, f?.status === "deleted" ? undefined : path);
     menu.fromEvent(e, [
       { label: "File history & blame", action: () => ((app.fileHistoryAt = oid), (app.fileHistoryPath = path)) },
       { label: "Open current version", action: () => api.openExternal(`${app.path}/${path}`) },
       { label: "Open in diff tool", action: () => act.openDiffTool(path, oid) },
       { separator: true },
-      { label: `Restore the version from ${short}`, hint: "into your working copy", disabled: isStash || f?.status === "deleted", action: () => act.restoreFile(oid, path, `as of ${short}`) },
-      { label: "Restore the version before this commit", disabled: isStash || !info?.parents.length || f?.status === "added", action: () => act.restoreFile(`${oid}^`, f?.oldPath ?? path, `as it was before ${short}`) },
+      // Just this file's changes, on top of whatever else you changed in it
+      // since (as cherry-picking or reverting only this file would).
+      { label: isStash ? "Apply this file's changes" : "Apply these changes to your working copy", hint: isStash ? "keeps the stash" : undefined, action: () => act.applyFileChanges(oid, short, path, f?.oldPath ?? null, false) },
+      ...(isStash ? [] : [{ label: "Undo these changes in your working copy", action: () => act.applyFileChanges(oid, short, path, f?.oldPath ?? null, true) }]),
+      ...(isStash ? [] : [
+        { label: `Restore the version from ${short}`, disabled: f?.status === "deleted", action: () => act.restoreFile(oid, path, `as of ${short}`) },
+        { label: "Restore the version before this commit", disabled: !info?.parents.length || f?.status === "added", action: () => act.restoreFile(`${oid}^`, f?.oldPath ?? path, `as it was before ${short}`) },
+      ]),
       { separator: true },
       { label: "Copy path", action: () => navigator.clipboard.writeText(path) },
       ...(link && f?.status !== "deleted" ? [{ label: link.label, hint: link.pushed ? undefined : "not pushed yet", disabled: !link.pushed, action: link.open }] : []),
@@ -184,7 +191,9 @@
     <div class="top" class:sized={topH != null} style:height={topH != null ? `${topH}px` : null}>
     <div class="head">
       {#if header}{@render header()}{/if}
-      <h2 class="selectable"><Linked text={info.summary} /></h2>
+      <!-- A stash's message as git wrote it starts "On main: …": the list
+           already says which branch, so the title is just what you wrote. -->
+      <h2 class="selectable"><Linked text={stash ? info.summary.replace(/^(?:WIP on|On) [^:]+:\s*/, "") : info.summary} /></h2>
       {#if info.body}<pre class="body selectable"><Linked text={info.body} /></pre>{/if}
       <div class="meta">
         <span class="avatar" style:--h={authorHue(info.author.email)}>{initials(info.author.name)}</span>
@@ -212,6 +221,8 @@
     <div class="files">
       <div class="fsum faint">
         <span>{info.files.length} file{info.files.length === 1 ? "" : "s"} changed · <span class="plus">+{totals[0]}</span> <span class="minus">−{totals[1]}</span></span>
+        <span class="sp"></span>
+        <DiffOptions split />
         <button class="viewtoggle" onclick={() => { app.settings.fileTree = !app.settings.fileTree; app.saveSettings(); }}
           title={app.settings.fileTree ? "Show as a list" : "Show as a folder tree"} aria-label={app.settings.fileTree ? "Show as a list" : "Show as a folder tree"}>
           <Icon name={app.settings.fileTree ? "file" : "folder"} size={12} />
@@ -277,8 +288,9 @@
   .files { max-height: 34vh; overflow-y: auto; padding: 4px 6px 6px; flex: none; }
   .top.sized .files { max-height: none; flex: 1 0 60px; }
   .more { padding: 6px 8px; font-size: calc(var(--fs) * 12); }
-  .fsum { font-size: calc(var(--fs) * 12); padding: 4px 8px 4px; display: flex; align-items: center; justify-content: space-between; }
-  .viewtoggle { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 4px; color: var(--ink-3); }
+  .fsum { font-size: calc(var(--fs) * 12); padding: 4px 4px 4px 8px; display: flex; align-items: center; gap: 2px; }
+  .fsum .sp { flex: 1; }
+  .viewtoggle { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 5px; color: var(--ink-3); }
   .viewtoggle:hover { background: var(--surface-3); color: var(--ink); }
   .dirrow { color: var(--ink-2); gap: 6px; }
   .chev { display: inline-grid; transition: rotate 0.1s; color: var(--ink-3); }

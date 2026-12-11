@@ -113,6 +113,10 @@ export const COMMANDS: Command[] = [
     view("changes");
     app.commitRequest = Date.now();
   } },
+  { id: "commit.push", label: "Commit and push", group: "Working copy", keys: ["Ctrl+Shift+Enter"], repo: true, inInputs: true, run: () => {
+    view("changes");
+    app.commitPushRequest = Date.now();
+  } },
   { id: "commit.focus", label: "Write commit message", group: "Working copy", keys: ["Ctrl+M"], repo: true, inInputs: true, run: () => {
     view("changes");
     app.focusComposer = Date.now();

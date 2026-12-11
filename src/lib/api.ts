@@ -285,6 +285,8 @@ export const api = {
   headMessage: (repo: string) => call<string | null>("head_message", { repo }),
   cherryPick: (repo: string, oid: string) => call<CommitResult>("cherry_pick", { repo, oid }),
   revert: (repo: string, oid: string) => call<CommitResult>("revert_commit", { repo, oid }),
+  /** Cherry-pick several commits (oldest first) or revert several (newest first) as one operation that pauses on conflicts. */
+  applyCommits: (repo: string, oids: string[], revert: boolean) => call<RebaseOutcome>("apply_commits", { repo, oids, revert }),
   reset: (repo: string, oid: string, mode: "soft" | "mixed" | "hard") => call<void>("reset_to", { repo, oid, mode }),
 
   log: (repo: string, scope: string, limit: number) => call<Log>("get_log", { repo, scope, limit }),
@@ -352,14 +354,18 @@ export const api = {
   ignorePattern: (repo: string, pattern: string) => call<boolean>("ignore_pattern", { repo, pattern }),
   untrackFiles: (repo: string, paths: string[]) => call<void>("untrack_files", { repo, paths }),
   restoreFile: (repo: string, rev: string, path: string) => call<void>("restore_file", { repo, rev, path }),
+  /** Apply one file's changes from a commit or stash to the working copy, or take them out (`reverse`). */
+  applyFileChanges: (repo: string, rev: string, path: string, oldPath: string | null, reverse: boolean) =>
+    call<void>("apply_file_changes", { repo, rev, path, oldPath, reverse }),
   saveCommitPatch: (repo: string, oid: string, dest: string) => call<void>("save_commit_patch", { repo, oid, dest }),
   saveChangesPatch: (repo: string, staged: boolean, dest: string) => call<number>("save_changes_patch", { repo, staged, dest }),
   applyPatch: (repo: string, file: string) => call<Applied>("apply_patch", { repo, file }),
   reflog: (repo: string, refname: string, limit = 300) => call<ReflogEntry[]>("reflog", { repo, refname, limit }),
   branchesReview: (repo: string, base: string | null) => call<Review>("branches_review", { repo, base }),
-  compareBranches: (repo: string, base: string, target: string) => call<Comparison>("compare_branches", { repo, base, target }),
-  compareFileDiff: (repo: string, base: string, target: string, path: string, settings?: DiffSettings) =>
-    call<WireDiff | null>("compare_file_diff", { repo, base, target, path, settings }).then(decodeDiff),
+  /** What `target` changed since it split from `base`; `direct`: everything that differs from `base` to `target`. */
+  compareBranches: (repo: string, base: string, target: string, direct = false) => call<Comparison>("compare_branches", { repo, base, target, direct }),
+  compareFileDiff: (repo: string, base: string, target: string, path: string, settings?: DiffSettings, direct = false) =>
+    call<WireDiff | null>("compare_file_diff", { repo, base, target, path, settings, direct }).then(decodeDiff),
   treeAt: (repo: string, rev: string) => call<TreeEntry[]>("tree_at", { repo, rev }),
   fileContent: (repo: string, rev: string, path: string) => call<FileContent>("file_content", { repo, rev, path }),
   exportZip: (repo: string, rev: string, dest: string, folder: string) => call<number>("export_zip", { repo, rev, dest, folder }),

@@ -63,7 +63,7 @@
       });
     }
     open = true;
-    menu.open(r.left, r.bottom + 4, items, null, {
+    menu.under(r, items, null, {
       minWidth: r.width,
       onClose: () => {
         open = false;

@@ -37,10 +37,11 @@ function mergeMessage(m: MergeOutcome | undefined, source: string): string | nul
   }
 }
 
-function afterMerge(m: { result?: string; conflicts: string[] } | undefined, what: string, path: string) {
+function afterMerge(m: { result?: string; conflicts: string[] } | undefined, what: string, path: string, paused = what === "rebase") {
   if (m?.result === "conflicts" || (m && what !== "merge" && m.conflicts.length)) {
     const n = m.conflicts.length;
-    const then = what === "rebase" ? "choose Continue" : "commit";
+    // Rebases (and anything run like one) pause, with Continue in the banner.
+    const then = paused ? "choose Continue" : "commit";
     // Expected (and often warned about first): a notice, not an error.
     const msg = `The ${what} stopped on ${n} conflicted file${n === 1 ? ". Resolve it" : "s. Resolve them"}, then ${then}.`;
     if (!stillIn(path, "info", msg)) return;
@@ -63,21 +64,120 @@ export async function revertCommit(oid: string) {
   afterMerge(r, "revert", path);
 }
 
+/** Several commits at once (rows as History lists them, newest first):
+ *  cherry-picked oldest first, as one operation that pauses on conflicts. */
+export async function cherryPickMany(rows: CommitRow[]) {
+  const todo = rows.filter((r) => !onHead(r.oid));
+  if (!todo.length) return toasts.push("info", `Those commits are already on ${app.headBranch ?? "the current branch"}.`);
+  if (todo.some((r) => r.parents.length > 1)) return toasts.push("error", "Merge commits can't be cherry-picked with others. Cherry-pick the merge on its own, or pick the commits it brought in.");
+  const skipped = rows.length - todo.length;
+  const path = P();
+  const n = todo.length;
+  const r = await app.act(`Cherry-picking ${n} commit${n === 1 ? "" : "s"}`, (_c, at) => api.applyCommits(at!, [...todo].reverse().map((c) => c.oid), false), {
+    success: (r) => (r.result === "conflicts" ? null : `Cherry-picked ${n} commit${n === 1 ? "" : "s"} into ${app.headBranch ?? "HEAD"}${skipped ? ` (${skipped} already there)` : ""}. Undo takes ${n === 1 ? "it" : "them all"} back.`),
+  });
+  afterMerge(r, "cherry-pick", path, true);
+}
+
+/** Revert several commits (newest first), one revert commit each. */
+export async function revertMany(rows: CommitRow[]) {
+  if (rows.some((r) => r.parents.length > 1)) return toasts.push("error", "Merge commits can't be reverted with others. Revert the merge on its own.");
+  const n = rows.length;
+  if (!(await dialog.confirm(`Revert ${n} commits?`, `Each gets a new commit on ${app.headBranch ?? "HEAD"} that undoes its changes, newest first. Undo takes them all back.`, `Revert ${n} commits`))) return;
+  const path = P();
+  const r = await app.act(`Reverting ${n} commits`, (_c, at) => api.applyCommits(at!, rows.map((c) => c.oid), true), {
+    success: (r) => (r.result === "conflicts" ? null : `Reverted ${n} commits.`),
+  });
+  afterMerge(r, "revert", path, true);
+}
+
+/** Whether `rows` (newest first) are next to each other on the branch, and can be rewritten. */
+export function contiguousRewritable(rows: CommitRow[]): boolean {
+  const list = rewritable();
+  const at = rows.map((r) => list.findIndex((c) => c.oid === r.oid)).sort((a, b) => a - b);
+  return at.length > 1 && at[0] >= 0 && at.every((v, i) => i === 0 || v === at[i - 1] + 1);
+}
+
+/** Combine commits that sit next to each other into one, with a message you edit. */
+export async function squashCommits(rows: CommitRow[]) {
+  if (!contiguousRewritable(rows)) return toasts.push("error", "Select commits next to each other on the current branch to squash them.");
+  const oldestFirst = [...rows].reverse();
+  const messages = await Promise.all(oldestFirst.map((c) => api.commitMessage(P(), c.oid)));
+  const prefill = messages.map((m) => (m.body ? `${m.summary}\n\n${m.body}` : m.summary)).join("\n\n");
+  const r = await dialog.show({
+    title: `Squash ${rows.length} commits`,
+    body: "They become one commit with all their changes. Edit its message:",
+    fields: [{ key: "m", label: "Message", type: "textarea", value: prefill }],
+    confirm: "Squash",
+    validate: (v) => (String(v.m ?? "").trim() ? null : "The message can't be empty."),
+  });
+  if (r.button !== "confirm") return;
+  const message = String(r.values.m);
+  const ids = new Set(rows.map((c) => c.oid));
+  const last = oldestFirst[oldestFirst.length - 1].oid;
+  await rewrite(`Squash ${rows.length} commits`,
+    (steps) => steps.map((s) => (s.oid === oldestFirst[0].oid || !ids.has(s.oid) ? s : { ...s, action: "squash", message: s.oid === last ? message : null })),
+    rows.map((c) => c.oid), `Squashed ${rows.length} commits into one.`);
+}
+
+/** Remove several commits of the current branch. */
+export async function dropCommits(rows: CommitRow[]) {
+  const ids = new Set(rows.map((c) => c.oid));
+  const rw = new Set(rewritable().map((c) => c.oid));
+  if (!rows.every((c) => rw.has(c.oid))) {
+    return toasts.push("error", "Only commits on the current branch, since its last merge, can be removed.");
+  }
+  const ok = await dialog.confirm(`Remove ${rows.length} commits?`, "They and their changes will be removed from the branch. Undo brings them back.", `Remove ${rows.length} commits`, true);
+  if (!ok) return;
+  await rewrite(`Remove ${rows.length} commits`, (steps) => steps.map((s) => (ids.has(s.oid) ? { ...s, action: "drop" } : s)), rows.map((c) => c.oid), `Removed ${rows.length} commits.`);
+}
+
+/** The right-click menu for several selected commits. */
+export function commitsMenu(e: MouseEvent, rows: CommitRow[]) {
+  const head = app.headBranch;
+  const rw = new Set(rewritable().map((c) => c.oid));
+  const allRewritable = rows.every((c) => rw.has(c.oid));
+  const n = rows.length;
+  menu.fromEvent(e, [
+    { label: `Cherry-pick ${n} commits into ${head ?? "HEAD"}`, action: () => cherryPickMany(rows) },
+    { label: `Revert ${n} commits…`, action: () => revertMany(rows) },
+    { separator: true },
+    { label: `Squash ${n} commits into one…`, disabled: !contiguousRewritable(rows), hint: contiguousRewritable(rows) ? undefined : "select neighbours on this branch", action: () => squashCommits(rows) },
+    { label: `Remove ${n} commits…`, danger: true, disabled: !allRewritable, action: () => dropCommits(rows) },
+    { separator: true },
+    { label: "Copy commit IDs", action: () => copyIds(rows) },
+  ], `${n} commits`);
+}
+
+export function copyIds(rows: CommitRow[]) {
+  navigator.clipboard.writeText(rows.map((r) => r.oid).join("\n")).then(() => toasts.push("info", `Copied ${rows.length} commit IDs.`));
+}
+
+/** Put one file's changes from a commit or stash into the working copy, or take them out. */
+export async function applyFileChanges(rev: string, short: string, path: string, oldPath: string | null, reverse: boolean) {
+  await app.act(reverse ? "Undoing file changes" : "Applying file changes", (_c, at) => api.applyFileChanges(at!, rev, path, oldPath, reverse), {
+    success: `${reverse ? "Took out" : "Applied"} the changes to ${path.split("/").pop()} from ${short}. They're in Changes, unstaged.`,
+  });
+}
+
 /** Carry on with a paused rebase (after resolving), skip its commit, or abort it. */
 export async function rebaseContinue() {
   const path = P();
-  const r = await app.act("Continuing rebase", (_c, at) => api.rebaseContinue(at!), { success: (r) => (r.result === "conflicts" ? null : "Rebase finished. Undo reverts all of it.") });
+  const label = app.status?.pausedRebase?.label ?? "Rebase";
+  const r = await app.act("Continuing", (_c, at) => api.rebaseContinue(at!), { success: (r) => (r.result === "conflicts" ? null : `${label}: finished. Undo reverts all of it.`) });
   afterMerge(r, "rebase", path);
 }
 export async function rebaseSkip() {
   const p = app.status?.pausedRebase;
   if (p && !(await dialog.confirm("Skip this commit?", `${p.commit} “${p.summary}” will be left out of the rebased branch.`, "Skip commit", true))) return;
   const path = P();
-  const r = await app.act("Skipping commit", (_c, at) => api.rebaseSkip(at!), { success: (r) => (r.result === "conflicts" ? null : "Rebase finished.") });
+  const label = p?.label ?? "Rebase";
+  const r = await app.act("Skipping commit", (_c, at) => api.rebaseSkip(at!), { success: (r) => (r.result === "conflicts" ? null : `${label}: finished.`) });
   afterMerge(r, "rebase", path);
 }
 export async function rebaseAbort() {
-  await app.act("Aborting rebase", () => api.rebaseAbort(P()), { success: "Rebase aborted. Everything is as it was." });
+  const label = app.status?.pausedRebase?.label ?? "Rebase";
+  await app.act("Aborting", () => api.rebaseAbort(P()), { success: `${label}: aborted. Everything is as it was.` });
 }
 
 const validBranch = (v: string) =>
@@ -189,11 +289,13 @@ export async function push(branch?: string, remote?: string, forPullRequest = fa
       // Pulling brings commits into the checked-out branch only: for another
       // branch, fetch so its ahead/behind shows what's new, and leave it there.
       const here = !!target && target === app.headBranch;
+      const up = remote ? null : app.refs?.local.find((b) => b.name === target)?.upstream;
+      const dest = up ?? `${remote ?? remoteOf(target) ?? "origin"}/${target}`;
       const r = await dialog.show({
         title: "The push was rejected",
-        body: err.slice(9) + (here
-          ? "\n\nPull to bring in the remote's commits and push again, or force push to replace the remote branch with yours."
-          : `\n\nCheck out ${target} and pull to bring in the remote's commits, or force push to replace the remote branch with yours.`),
+        body: `${dest} has commits that ${target} doesn't. ` + (here
+          ? "Pull to bring them in and push again, or force push to replace them with yours."
+          : `Check out ${target} and pull to bring them in, or force push to replace them with yours.`),
         confirm: here ? "Pull, then push" : "Fetch",
         extra: [{ id: "force", label: "Force push…", danger: true }],
       });

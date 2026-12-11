@@ -19,6 +19,9 @@ export interface MenuOptions {
   minWidth?: number;
   /** Called however the menu closes: chosen, Escape, or a click outside. */
   onClose?: () => void;
+  /** Without room below, the menu's bottom goes here (the top of the button
+   *  it opened from) rather than over the button. */
+  flipY?: number;
 }
 
 class MenuState {
@@ -27,6 +30,7 @@ class MenuState {
   y = $state(0);
   title = $state<string | null>(null);
   minWidth = $state(0);
+  flipY = $state<number | null>(null);
   private onClose: (() => void) | undefined;
   open(x: number, y: number, items: MenuItem[], title: string | null = null, opts: MenuOptions = {}) {
     this.onClose?.();
@@ -35,7 +39,12 @@ class MenuState {
     this.x = x;
     this.y = y;
     this.minWidth = opts.minWidth ?? 0;
+    this.flipY = opts.flipY ?? null;
     this.onClose = opts.onClose;
+  }
+  /** Open under a button (`r`, its box), or above it where there's no room below. */
+  under(r: DOMRect, items: MenuItem[], title: string | null = null, opts: MenuOptions = {}) {
+    this.open(r.left, r.bottom + 4, items, title, { ...opts, flipY: r.top - 4 });
   }
   fromEvent(e: MouseEvent, items: MenuItem[], title: string | null = null) {
     e.preventDefault();

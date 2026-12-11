@@ -99,6 +99,7 @@
       style:padding-left={tree ? `${8 + row.depth * 14 + 14}px` : null}
       title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}
       onclick={(e) => onselect(f.path, e)}
+      ondblclick={(e) => !e.ctrlKey && !e.metaKey && !e.shiftKey && ontoggle([f.path])}
       onkeydown={(e) => key(e, f)}
       oncontextmenu={(e) => oncontext(e, f.path)}
       use:draggable={() => dragData(f)}>
