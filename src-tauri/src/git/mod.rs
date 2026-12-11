@@ -132,6 +132,34 @@ pub fn open_for_reading(path: &str) -> Result<Repository> {
     Ok(repo)
 }
 
+/// How many commits `a` has that `b` doesn't, and the other way round.
+/// The answer never changes for two commits, and working it out can mean
+/// reading a lot of history: 20 ms in git's own repository, for a branch 77
+/// commits behind, on every refresh of the status and the repository list.
+/// So it's remembered (commit ids name their whole history, so this holds
+/// in any repository).
+pub fn ahead_behind(repo: &Repository, a: Oid, b: Oid) -> std::result::Result<(usize, usize), git2::Error> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    type Memo = HashMap<(Oid, Oid), (usize, usize)>;
+    static MEMO: Mutex<Option<Memo>> = Mutex::new(None);
+    if a == b {
+        return Ok((0, 0));
+    }
+    let known = MEMO.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&(a, b)).copied());
+    if let Some(v) = known {
+        return Ok(v);
+    }
+    let v = repo.graph_ahead_behind(a, b)?;
+    let mut memo = MEMO.lock().unwrap_or_else(|e| e.into_inner());
+    let m = memo.get_or_insert_with(HashMap::new);
+    if m.len() >= 4096 {
+        m.clear();
+    }
+    m.insert((a, b), v);
+    Ok(v)
+}
+
 pub fn oid(s: &str) -> Result<Oid> {
     Oid::from_str(s).map_err(|_| Error::Msg(format!("'{s}' is not a valid commit id")))
 }

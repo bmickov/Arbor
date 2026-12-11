@@ -252,7 +252,7 @@ fn upstream_info(repo: &Repository) -> (Option<String>, usize, usize) {
     let up_name = up.name().ok().flatten().map(|s| s.to_string());
     match (b.get().target(), up.get().target()) {
         (Some(l), Some(u)) => {
-            let (a, bh) = repo.graph_ahead_behind(l, u).unwrap_or((0, 0));
+            let (a, bh) = super::ahead_behind(repo, l, u).unwrap_or((0, 0));
             (up_name, a, bh)
         }
         _ => (up_name, 0, 0),

@@ -2954,6 +2954,8 @@ fn cherry_pick_and_revert_several_commits_at_once() {
     assert_eq!(out.result, "conflicts");
     let info = git::status::status(&r.path).unwrap().paused_rebase.unwrap();
     assert_eq!((info.step, info.total, info.label.as_str()), (1, 2, "Cherry-pick 2 commits into main"));
+    // Nothing picked yet: "mine" is just the branch, not "rebased so far".
+    assert_eq!(git::conflict::conflict_file(&r.path, "f.txt").unwrap().ours_label, "main");
     git::conflict::resolve_with_content(&r.path, "f.txt", "both\n").unwrap();
     assert_eq!(git::rebase::continue_rebase(&r.path).unwrap().result, "rebased");
     assert_eq!(&r.subjects()[..2], &["four".to_string(), "side edits f".to_string()]);

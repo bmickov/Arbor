@@ -127,7 +127,7 @@ fn build_refs(repo: &Repository) -> Result<Refs> {
         let (upstream, gone, ahead, behind) = match b.upstream() {
             Ok(u) => {
                 let un = u.name().ok().flatten().map(|s| s.to_string());
-                let (a, bh) = u.get().target().map(|ut| repo.graph_ahead_behind(target, ut).unwrap_or((0, 0))).unwrap_or((0, 0));
+                let (a, bh) = u.get().target().map(|ut| super::ahead_behind(repo, target, ut).unwrap_or((0, 0))).unwrap_or((0, 0));
                 (un, false, a, bh)
             }
             Err(_) => (None, configured, 0, 0),
@@ -615,6 +615,6 @@ pub fn between_head_and(repo_path: &str, other: &str) -> Result<Between> {
     let repo = open(repo_path)?;
     let head = repo.head()?.peel_to_commit()?.id();
     let theirs = resolve(&repo, other)?;
-    let (outgoing, incoming) = repo.graph_ahead_behind(head, theirs)?;
+    let (outgoing, incoming) = super::ahead_behind(&repo, head, theirs)?;
     Ok(Between { incoming, outgoing })
 }

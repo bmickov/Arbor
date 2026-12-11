@@ -79,8 +79,8 @@ pub fn list(repo_path: &str) -> Result<Vec<Stacked>> {
         let Some(parent) = parent_of(&repo, &name) else { continue };
         let (t, p) = (tip(&repo, &name)?, tip(&repo, &parent)?);
         let base = own_base(&repo, &name, t, p)?;
-        let (own, _) = repo.graph_ahead_behind(t, base)?;
-        let (behind, _) = repo.graph_ahead_behind(p, repo.merge_base(t, p)?)?;
+        let (own, _) = super::ahead_behind(&repo, t, base)?;
+        let (behind, _) = super::ahead_behind(&repo, p, repo.merge_base(t, p)?)?;
         out.push(Stacked { branch: name, parent, behind, own });
     }
     out.sort_by(|a, b| a.branch.cmp(&b.branch));

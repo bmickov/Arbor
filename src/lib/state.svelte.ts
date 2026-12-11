@@ -972,11 +972,20 @@ class App {
       throw e;
     } finally {
       if (stashed) {
-        try {
-          await api.stashPop(path, 0, true);
-        } catch (e) {
-          // Putting the changes back conflicted: the conflicts are in Changes.
-          toasts.push("error", String(e), this.path === path ? { label: "Show changes", run: () => (this.view = "changes") } : undefined);
+        // Stopped on conflicts (a merge, a paused rebase or cherry-pick):
+        // the changes can't go back yet, and trying only fails with
+        // libgit2's words. They wait in the stash list.
+        const now = await api.status(path).catch(() => null);
+        if (now && (now.conflicted.length || now.pausedRebase || now.state !== "clean")) {
+          toasts.push("info", this.where(path, "Your uncommitted changes are waiting in the stash list. Apply them once this is finished."),
+            this.path === path ? { label: "Show stashes", run: () => (this.view = "stashes") } : undefined, 12000);
+        } else {
+          try {
+            await api.stashPop(path, 0, true);
+          } catch (e) {
+            // Putting the changes back conflicted: the conflicts are in Changes.
+            toasts.push("error", String(e), this.path === path ? { label: "Show changes", run: () => (this.view = "changes") } : undefined);
+          }
         }
       }
       // libgit2 writes LFS pointers, not file contents: let git-lfs put them

@@ -195,7 +195,7 @@ fn summarize(path: &str) -> Summary {
             if let Ok(up) = b.upstream() {
                 s.upstream = up.name().ok().flatten().map(|n| n.to_string());
                 if let (Some(l), Some(u)) = (b.get().target(), up.get().target()) {
-                    let (a, bh) = repo.graph_ahead_behind(l, u).unwrap_or((0, 0));
+                    let (a, bh) = super::ahead_behind(&repo, l, u).unwrap_or((0, 0));
                     s.ahead = a;
                     s.behind = bh;
                 }

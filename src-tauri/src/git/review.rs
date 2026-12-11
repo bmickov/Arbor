@@ -164,9 +164,9 @@ struct BranchTip {
 
 fn review_row(repo: &Repository, base_name: &str, base_oid: Oid, b: BranchTip) -> Result<ReviewRow> {
     let c = repo.find_commit(b.tip)?;
-    let (ahead, behind) = repo.graph_ahead_behind(b.tip, base_oid)?;
+    let (ahead, behind) = super::ahead_behind(repo, b.tip, base_oid)?;
     let (to_push, to_pull) = match b.upstream_tip {
-        Some(u) => repo.graph_ahead_behind(b.tip, u)?,
+        Some(u) => super::ahead_behind(repo, b.tip, u)?,
         None => (0, 0),
     };
     Ok(ReviewRow {

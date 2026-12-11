@@ -86,6 +86,10 @@ pub fn conflict_file(repo_path: &str, path: &str) -> Result<ConflictFile> {
     let c = find(&repo, path)?;
     let (operation, theirs_label) = incoming(&repo);
     let ours_label = match super::rebase::paused(&repo) {
+        // Nothing replayed yet: it's just what they go on top of.
+        Some(p) if p.done == 0 => p.onto_label,
+        Some(p) if p.label.starts_with("Cherry-pick") => format!("{} (picked so far)", p.onto_label),
+        Some(p) if p.label.starts_with("Revert") => format!("{} (reverted so far)", p.onto_label),
         Some(p) => format!("{} (rebased so far)", p.onto_label),
         None => head_branch(&repo).unwrap_or_else(|| "HEAD".into()),
     };
