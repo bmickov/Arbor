@@ -148,8 +148,7 @@ pub fn asked() -> Option<Request> {
 /// window here; otherwise ends the process.
 pub fn start() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let request = match parse(&args, &cwd) {
+    let request = match parse(&args, &crate::platform::started_in()) {
         Ok(Parsed::Open(r)) => r,
         Ok(Parsed::Help) => {
             print!("{HELP}");

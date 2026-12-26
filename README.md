@@ -196,8 +196,8 @@ argument, Arbor picks up where you left off (unless that's turned off).
 
 The other downloads have the command too, under a longer name:
 
-- **AppImage:** `path/to/Arbor_<version>_amd64.AppImage -C "$PWD" history`. An
-  AppImage doesn't start in the folder you're in, so it needs the `-C`.
+- **AppImage:** the AppImage itself, as in
+  `~/Applications/Arbor_<version>_amd64.AppImage history`.
 - **macOS:** `/Applications/Arbor.app/Contents/MacOS/arbor`, which an alias in
   your shell's settings can shorten.
 - **Windows:** `%LOCALAPPDATA%\Arbor\arbor.exe`, or

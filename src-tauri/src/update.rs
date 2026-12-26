@@ -161,7 +161,7 @@ pub fn detect() -> Kind {
 
 #[cfg(target_os = "linux")]
 fn detect_for(exe: &Path) -> Kind {
-    if std::env::var_os("APPIMAGE").is_some_and(|p| Path::new(&p).is_file()) {
+    if crate::platform::appimage().is_some_and(|a| a.file.is_file()) {
         return Kind::AppImage;
     }
     // Run from a snap (its files are under $SNAP): the Snap Store updates it.
@@ -496,7 +496,7 @@ pub fn install(release: &Release, progress: &dyn Fn(u64, Option<u64>)) -> R<Then
 }
 
 fn install_appimage(asset: &Asset, progress: &dyn Fn(u64, Option<u64>)) -> R<Then> {
-    let target = PathBuf::from(std::env::var_os("APPIMAGE").ok_or("Arbor isn't running from an AppImage.")?);
+    let target = crate::platform::appimage().ok_or("Arbor isn't running from an AppImage.")?.file.clone();
     // Replace the file in one step: download next to it, then rename over it.
     let dir = target.parent().ok_or("The AppImage has no folder.")?;
     if !writable(dir) {
@@ -658,7 +658,9 @@ pub fn relaunch_after_exit(program: &Path) -> R<()> {
     #[cfg(unix)]
     {
         let pid = std::process::id().to_string();
-        let mut cmd = Command::new("/bin/sh");
+        // With the session's environment: an AppImage's is for its own (now
+        // replaced) insides.
+        let mut cmd = crate::platform::quiet_command("/bin/sh");
         // Wait for Arbor to quit (if it's asked to stay, the new version
         // starts whenever it does), then start the new one.
         let start = if cfg!(target_os = "macos") { "exec /usr/bin/open -n \"$2\"" } else { "exec \"$2\"" };
@@ -670,15 +672,6 @@ pub fn relaunch_after_exit(program: &Path) -> R<()> {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        // Settings an AppImage made for its own (now replaced) insides.
-        if let Some(appdir) = std::env::var_os("APPDIR").map(PathBuf::from) {
-            for (k, v) in clean_env(&appdir, std::env::vars_os()) {
-                match v {
-                    Some(v) => cmd.env(k, v),
-                    None => cmd.env_remove(k),
-                };
-            }
-        }
         cmd.spawn().map_err(|e| format!("Couldn't restart Arbor: {e}"))?;
         Ok(())
     }
@@ -687,30 +680,6 @@ pub fn relaunch_after_exit(program: &Path) -> R<()> {
         let _ = program;
         Ok(())
     }
-}
-
-/// Environment changes for a program started from inside an AppImage: drop
-/// the AppImage's own variables and its folders from path lists.
-pub fn clean_env(
-    appdir: &Path,
-    vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
-) -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {
-    let own = ["APPDIR", "APPIMAGE", "ARGV0", "OWD"];
-    let mut out = Vec::new();
-    for (k, v) in vars {
-        if own.iter().any(|o| k == *o) {
-            out.push((k, None));
-            continue;
-        }
-        let Some(s) = v.to_str() else { continue };
-        let inside = |p: &str| Path::new(p).starts_with(appdir);
-        if !s.split(':').any(inside) {
-            continue;
-        }
-        let kept: Vec<&str> = s.split(':').filter(|p| !p.is_empty() && !inside(p)).collect();
-        out.push((k, if kept.is_empty() { None } else { Some(kept.join(":").into()) }));
-    }
-    out
 }
 
 #[cfg(test)]
@@ -776,26 +745,6 @@ mod tests {
         assert_eq!(p(Kind::Nsis, "aarch64"), None);
         // The Snap Store delivers snaps: nothing to download.
         assert_eq!(p(Kind::Snap, "x86_64"), None);
-    }
-
-    #[test]
-    fn appimage_variables_are_dropped_for_the_new_one() {
-        let appdir = Path::new("/tmp/.mount_ArborAbc");
-        let vars = [
-            ("APPDIR", "/tmp/.mount_ArborAbc"),
-            ("APPIMAGE", "/home/a/Arbor.AppImage"),
-            ("XDG_DATA_DIRS", "/tmp/.mount_ArborAbc/usr/share:/usr/local/share:/usr/share"),
-            ("GTK_PATH", "/tmp/.mount_ArborAbc/usr/lib/gtk-3.0"),
-            ("HOME", "/home/a"),
-        ]
-        .map(|(k, v)| (k.into(), v.into()));
-        let out = clean_env(appdir, vars);
-        let get = |k: &str| out.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
-        assert_eq!(get("APPDIR"), Some(None));
-        assert_eq!(get("APPIMAGE"), Some(None));
-        assert_eq!(get("XDG_DATA_DIRS"), Some(Some("/usr/local/share:/usr/share".into())));
-        assert_eq!(get("GTK_PATH"), Some(None));
-        assert_eq!(get("HOME"), None);
     }
 }
 

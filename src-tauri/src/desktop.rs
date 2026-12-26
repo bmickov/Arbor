@@ -84,11 +84,11 @@ mod imp {
         let own = data_home();
         // An AppImage adds its own insides (which hold a copy of the launcher) to
         // XDG_DATA_DIRS; those don't count.
-        let inside = std::env::var_os("APPDIR").map(PathBuf::from);
+        let inside = crate::platform::appimage().map(|a| &a.dir);
         roots
             .iter()
             .filter(|r| Some(*r) != own.as_ref())
-            .filter(|r| !inside.as_ref().is_some_and(|a| r.starts_with(a)))
+            .filter(|r| !inside.is_some_and(|a| r.starts_with(a)))
             .any(|r| r.join("applications").join(format!("{APP_ID}.desktop")).exists())
     }
 
@@ -155,8 +155,8 @@ mod imp {
             return Ok(Integration::Packaged);
         }
         // Run from an AppImage: launch the AppImage itself, wherever it now is.
-        let target = match std::env::var("APPIMAGE").ok().filter(|p| Path::new(p).is_file()) {
-            Some(p) => p,
+        let target = match crate::platform::appimage().filter(|a| a.file.is_file()) {
+            Some(a) => a.file.to_string_lossy().into_owned(),
             None => {
                 let exe = std::env::current_exe()?;
                 let s = exe.to_string_lossy().to_string();

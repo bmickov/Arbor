@@ -1,7 +1,7 @@
 //! The few things that differ between Linux, the BSDs, macOS and Windows:
 //! opening files and terminals, and running commands without a console
-//! window popping up on Windows, or with the snap's settings for its own
-//! libraries left behind.
+//! window popping up on Windows, or with what the snap and the AppImage set
+//! for their own libraries left behind.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -16,25 +16,91 @@ pub fn snap_name() -> Option<String> {
     }
 }
 
+/// The AppImage Arbor runs from.
+#[derive(Debug, PartialEq)]
+pub struct AppImage {
+    /// The .AppImage file.
+    pub file: PathBuf,
+    /// Where its contents are mounted while it runs.
+    pub dir: PathBuf,
+    /// The folder it was started in: its launcher moves into the AppImage
+    /// (WebKit finds its helper programs from there).
+    pub from: Option<PathBuf>,
+}
+
+/// None if Arbor doesn't run from an AppImage.
+pub fn appimage() -> Option<&'static AppImage> {
+    static IMAGE: std::sync::OnceLock<Option<AppImage>> = std::sync::OnceLock::new();
+    IMAGE.get_or_init(|| appimage_from(|k| std::env::var_os(k), &std::env::current_exe().ok()?)).as_ref()
+}
+
+/// The variables an AppImage's runtime sets reach every program started from
+/// it, so they only count when this one is inside: Arbor started from the
+/// terminal of an editor that is an AppImage finds the editor's.
+fn appimage_from(var: impl Fn(&str) -> Option<std::ffi::OsString>, exe: &Path) -> Option<AppImage> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let (file, dir) = (PathBuf::from(var("APPIMAGE")?), PathBuf::from(var("APPDIR")?));
+    if !exe.starts_with(dir.canonicalize().ok()?) {
+        return None;
+    }
+    // $OWD is missing when it runs unpacked, for want of FUSE. $PWD still
+    // says where the launcher's shell began.
+    let from = var("OWD").or_else(|| var("PWD")).map(PathBuf::from).filter(|d| d.is_dir());
+    Some(AppImage { file, dir, from })
+}
+
+/// The folder Arbor was started in.
+pub fn started_in() -> PathBuf {
+    appimage().and_then(|a| a.from.clone()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
+}
+
 /// The environment of the person's session, for programs Arbor starts.
 ///
 /// The classic snap's launcher points GTK, WebKit and Mesa at the snap's own
 /// modules and drivers (ARBOR_SNAP_ENV names the variables, ARBOR_HOST_<name>
-/// keeps a value it replaced). Programs on the computer must not see those:
-/// an editor, a terminal, pinentry or a credential helper would load
-/// libraries built for another system and fail.
+/// keeps a value it replaced), and the AppImage's points the linker, GTK and
+/// Python at what it brings. Programs on the computer must not see those:
+/// git, ssh, a hook, an editor or a credential helper would load libraries
+/// built for another system and fail.
 fn host_env() -> &'static [(String, Option<std::ffi::OsString>)] {
     static ENV: std::sync::OnceLock<Vec<(String, Option<std::ffi::OsString>)>> = std::sync::OnceLock::new();
-    ENV.get_or_init(|| host_env_from(std::env::vars_os()))
+    ENV.get_or_init(|| host_env_from(std::env::vars_os(), appimage().map(|a| a.dir.as_path())))
 }
 
-fn host_env_from(vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>) -> Vec<(String, Option<std::ffi::OsString>)> {
+fn host_env_from(vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>, appdir: Option<&Path>) -> Vec<(String, Option<std::ffi::OsString>)> {
     let vars: std::collections::HashMap<_, _> = vars.filter_map(|(k, v)| Some((k.into_string().ok()?, v))).collect();
+    if let Some(dir) = appdir {
+        return vars.iter().filter_map(|(k, v)| Some((k.clone(), without_appimage(k, v.to_str()?, dir)?))).collect();
+    }
     let Some(names) = vars.get("ARBOR_SNAP_ENV").and_then(|n| n.to_str()) else { return vec![] };
     let mut v: Vec<_> = names.split_whitespace().map(|n| (n.to_string(), vars.get(&format!("ARBOR_HOST_{n}")).cloned())).collect();
     v.push(("ARBOR_SNAP_ENV".into(), None));
     v.extend(vars.keys().filter(|k| k.starts_with("ARBOR_HOST_")).map(|k| (k.clone(), None)));
     v
+}
+
+/// What a variable was before the AppImage in `dir` was started: Some(None)
+/// if it wasn't set, None if the AppImage left it alone.
+fn without_appimage(name: &str, value: &str, dir: &Path) -> Option<Option<std::ffi::OsString>> {
+    // Its own, and what it sets whatever it was.
+    if ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "GTK_THEME", "PYTHONDONTWRITEBYTECODE"].contains(&name) {
+        return Some(None);
+    }
+    // For the rest it puts its own folders in front of what was there.
+    let inside = |p: &str| Path::new(p).starts_with(dir);
+    if !value.split(':').any(inside) {
+        return None;
+    }
+    let mut rest: Vec<&str> = value.split(':').filter(|p| !p.is_empty() && !inside(p)).collect();
+    // In front of the data folders it also puts /usr/share. If that's all
+    // there is, the variable wasn't set (and /usr/local/share counts too).
+    let share = |p: &&str| Path::new(p) == Path::new("/usr/share");
+    if name == "XDG_DATA_DIRS" && rest.first().is_some_and(share) && (rest.len() == 1 || rest[1..].iter().any(share)) {
+        rest.remove(0);
+    }
+    Some((!rest.is_empty()).then(|| rest.join(":").into()))
 }
 
 /// Give a program Arbor starts the session's environment (see [`host_env`]).
@@ -48,7 +114,7 @@ fn host_command(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
-/// Read the launcher's record now, while the environment is as it set it.
+/// Read the environment now, while it's as the launcher set it.
 pub fn init() {
     host_env();
 }
@@ -227,23 +293,26 @@ pub fn open_path(path: &str) -> Result<(), String> {
     open_detached(&target).map_err(|e| format!("Couldn't open {path}: {e}"))
 }
 
-/// Hand a file, folder or link to the desktop. From the snap that's the
-/// computer's xdg-open, started with the session's environment (see
-/// [`host_env`]).
+/// Hand a file, folder or link to the desktop, with the session's
+/// environment (see [`host_env`]).
 fn open_detached(target: &Path) -> std::io::Result<()> {
-    if snap_name().is_none() {
+    if host_env().is_empty() {
         return open::that_detached(target);
     }
-    let mut child = quiet_command("xdg-open")
-        .arg(target)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()?;
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+    let mut problem = std::io::ErrorKind::NotFound.into();
+    for mut cmd in open::commands(target) {
+        let none = std::process::Stdio::null;
+        match detach(host_command(&mut cmd)).stdin(none()).stdout(none()).stderr(none()).spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return Ok(());
+            }
+            Err(e) => problem = e,
+        }
+    }
+    Err(problem)
 }
 
 /// Opening this would run it rather than show it.
@@ -405,7 +474,7 @@ mod tests {
             ("ARBOR_HOST_GTK_MODULES", "gail:atk-bridge"),
             ("HOME", "/home/me"),
         ];
-        let mut got = host_env_from(env.iter().map(|(k, v)| (os(k), os(v))));
+        let mut got = host_env_from(env.iter().map(|(k, v)| (os(k), os(v))), None);
         got.sort();
         let mut want = vec![
             ("ARBOR_HOST_GTK_MODULES".to_string(), None),
@@ -418,7 +487,47 @@ mod tests {
         want.sort();
         assert_eq!(got, want);
         // Not from the classic snap: nothing changes.
-        assert!(host_env_from([(os("HOME"), os("/home/me"))].into_iter()).is_empty());
+        assert!(host_env_from([(os("HOME"), os("/home/me"))].into_iter(), None).is_empty());
+    }
+
+    #[test]
+    fn an_appimage_keeps_its_libraries_to_itself() {
+        let dir = Path::new("/tmp/.mount_ArborAbc");
+        let was = |name: &str, value: &str| without_appimage(name, value, dir).map(|v| v.map(|v| v.into_string().unwrap()));
+        let set = |v: &str| Some(Some(v.to_string()));
+        assert_eq!(was("APPIMAGE", "/home/me/Arbor.AppImage"), Some(None));
+        assert_eq!(was("GTK_THEME", "Adwaita:light"), Some(None));
+        assert_eq!(was("LD_LIBRARY_PATH", "/tmp/.mount_ArborAbc/usr/lib/:/tmp/.mount_ArborAbc/lib64/:"), Some(None));
+        assert_eq!(was("LD_LIBRARY_PATH", "/tmp/.mount_ArborAbc/usr/lib/:/opt/cuda/lib"), set("/opt/cuda/lib"));
+        assert_eq!(was("PYTHONHOME", "/tmp/.mount_ArborAbc/usr/"), Some(None));
+        assert_eq!(was("GTK_PATH", "/tmp/.mount_ArborAbc//usr/lib/gtk-3.0"), Some(None));
+        assert_eq!(was("PATH", "/tmp/.mount_ArborAbc/usr/bin/:/usr/local/bin:/usr/bin"), set("/usr/local/bin:/usr/bin"));
+        // /usr/share comes with the AppImage's folder.
+        let data = "/tmp/.mount_ArborAbc/usr/share/:/tmp/.mount_ArborAbc/usr/share:/usr/share:";
+        assert_eq!(was("XDG_DATA_DIRS", data), Some(None));
+        assert_eq!(was("XDG_DATA_DIRS", &format!("{data}/usr/share/ubuntu:/usr/local/share/:/usr/share/")), set("/usr/share/ubuntu:/usr/local/share/:/usr/share/"));
+        assert_eq!(was("HOME", "/home/me"), None);
+        assert_eq!(was("XDG_DATA_HOME", "/tmp/.mount_ArborAbcd/x"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn another_programs_appimage_is_not_arbors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let var = |k: &str| match k {
+            "APPIMAGE" => Some("/home/me/Arbor.AppImage".into()),
+            "APPDIR" => Some(dir.clone().into_os_string()),
+            "PWD" => Some("/".into()),
+            _ => None,
+        };
+        let ours = appimage_from(var, &dir.join("usr/bin/arbor")).unwrap();
+        assert_eq!(ours, AppImage { file: "/home/me/Arbor.AppImage".into(), dir: dir.clone(), from: Some("/".into()) });
+        let mounted = |k: &str| if k == "OWD" { Some("/usr".into()) } else { var(k) };
+        assert_eq!(appimage_from(mounted, &dir.join("usr/bin/arbor")).unwrap().from, Some("/usr".into()));
+        // In the terminal of an editor that is an AppImage: these are the editor's.
+        assert_eq!(appimage_from(var, Path::new("/usr/bin/arbor")), None);
+        assert_eq!(appimage_from(|_| None, Path::new("/usr/bin/arbor")), None);
     }
 
     #[cfg(unix)]
