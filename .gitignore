@@ -1,0 +1,11 @@
+node_modules
+dist
+src-tauri/target
+src-tauri/gen
+design/icon.png
+dist-bundles
+# snapcraft's build output
+/parts
+/stage
+/prime
+*.snap

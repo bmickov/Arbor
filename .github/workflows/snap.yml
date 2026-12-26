@@ -1,0 +1,88 @@
+# Builds the snap (snap/snapcraft.yaml) for amd64 and arm64, and publishes
+# it to the Snap Store when a channel is given and the
+# SNAPCRAFT_STORE_CREDENTIALS secret is set (see docs/snap.md). The release
+# workflow runs it for each version tag. Run it by hand (Actions → Snap →
+# Run workflow) to build a snap from any branch: the snaps are kept as the
+# run's artifacts, to try with `sudo snap install --dangerous --classic`.
+name: Snap
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref to build (defaults to the commit that triggered the run)
+        type: string
+        default: ""
+      channel:
+        description: Snap Store channel to publish to; empty to only build
+        type: string
+        default: ""
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Publish to the Snap Store
+        type: choice
+        options: [don't publish, edge, beta, candidate, stable]
+        default: don't publish
+
+permissions:
+  contents: read
+
+jobs:
+  snap:
+    name: Snap (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    env:
+      CHANNEL: ${{ inputs.channel != 'don''t publish' && inputs.channel || '' }}
+    # The build compiles Arbor in release mode inside an LXD container.
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            os: ubuntu-24.04
+          - arch: arm64
+            os: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      # snapcraft builds a clone of the committed project (source-type: git);
+      # give it a branch to clone rather than a detached tag.
+      - name: Put the checkout on a branch
+        run: git checkout -B snap-build
+
+      - name: Build the snap
+        id: build
+        uses: snapcore/action-build@v1
+
+      # Not named arbor-*: the release workflow attaches those to the GitHub
+      # release, and snaps come from the Snap Store.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: snap-${{ matrix.arch }}
+          path: ${{ steps.build.outputs.snap }}
+          if-no-files-found: error
+
+      - name: Check for Snap Store credentials
+        id: store
+        if: env.CHANNEL != ''
+        env:
+          CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+        run: |
+          if [ -n "$CREDENTIALS" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::There's no SNAPCRAFT_STORE_CREDENTIALS secret, so the snap was built but not published."
+          fi
+
+      - name: Publish to the Snap Store (${{ env.CHANNEL }})
+        if: steps.store.outputs.publish == 'true'
+        uses: snapcore/action-publish@v1
+        env:
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+        with:
+          snap: ${{ steps.build.outputs.snap }}
+          release: ${{ env.CHANNEL }}

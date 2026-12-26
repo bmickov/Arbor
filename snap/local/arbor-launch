@@ -1,0 +1,67 @@
+#!/bin/sh
+# Starts Arbor from its classic snap.
+#
+# A classic snap runs on the computer itself, not in a sandbox, but brings
+# its own GTK, WebKitGTK and Mesa (from Ubuntu 22.04, the snap's base). Left
+# to themselves those would load modules, drivers and caches from the
+# computer, built for another system. This points them at the snap's copies.
+#
+# Each variable changed here is listed in ARBOR_SNAP_ENV, and a value it
+# replaced is kept in ARBOR_HOST_<name>: Arbor gives the programs it starts
+# (git, editors, terminals, merge tools) the session's environment back.
+
+set -eu
+
+lib=""
+for d in "$SNAP"/usr/lib/*-linux-gnu; do lib="$d"; done
+[ -n "$lib" ] || { echo "arbor: the snap's libraries are missing" >&2; exit 1; }
+
+changed=""
+keep() {
+  eval "isset=\${$1+x}"
+  if [ -n "$isset" ]; then
+    eval "export ARBOR_HOST_$1=\"\${$1}\""
+  fi
+  changed="$changed $1"
+}
+use() { keep "$1"; export "$1=$2"; }
+drop() {
+  eval "isset=\${$1+x}"
+  if [ -n "$isset" ]; then keep "$1"; unset "$1"; fi
+}
+
+# Libraries from the computer would mix with the snap's.
+drop LD_LIBRARY_PATH
+drop LD_PRELOAD
+# GTK modules the session asks for (gail, atk-bridge…) are the computer's.
+drop GTK_MODULES
+drop GTK3_MODULES
+
+# GTK, GLib and gdk-pixbuf: the snap's modules, schemas and caches.
+use GDK_PIXBUF_MODULE_FILE "$lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"
+use GDK_PIXBUF_MODULEDIR "$lib/gdk-pixbuf-2.0/2.10.0/loaders"
+use GIO_MODULE_DIR "$lib/gio/modules"
+use GSETTINGS_SCHEMA_DIR "$SNAP/usr/share/glib-2.0/schemas"
+use GTK_PATH "$lib/gtk-3.0"
+use GTK_IM_MODULE_FILE "$lib/gtk-3.0/3.0.0/immodules.cache"
+use XDG_DATA_DIRS "$SNAP/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+
+# Mesa: the snap's drivers, which match its libraries. (The computer's may
+# be newer, or NVIDIA's; then drawing falls back to the processor.)
+use LIBGL_DRIVERS_PATH "$lib/dri"
+use __EGL_VENDOR_LIBRARY_DIRS "$SNAP/usr/share/glvnd/egl_vendor.d"
+use __GLX_VENDOR_LIBRARY_NAME mesa
+use GBM_BACKENDS_PATH "$lib/gbm"
+
+# GStreamer, which WebKitGTK loads: only the snap's plugins.
+use GST_PLUGIN_SYSTEM_PATH_1_0 "$lib/gstreamer-1.0"
+use GST_PLUGIN_SCANNER_1_0 "$lib/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"
+use GST_REGISTRY_1_0 "${SNAP_USER_COMMON:-${XDG_CACHE_HOME:-$HOME/.cache}}/gstreamer-registry.bin"
+
+# WebKitGTK's own sandbox for page content can't start from a classic snap
+# (it would need the snap's files inside a container it builds from the
+# computer's). Arbor's window only shows Arbor's own pages.
+use WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS 1
+
+export ARBOR_SNAP_ENV="$changed"
+exec "$SNAP/usr/bin/arbor" "$@"

@@ -1,0 +1,281 @@
+:root {
+  --font-ui: "Atkinson Hyperlegible Next", system-ui, sans-serif;
+  --font-mono: "Commit Mono", ui-monospace, "DejaVu Sans Mono", monospace;
+
+  --bg: #e9edef;
+  --surface: #fbfcfc;
+  --surface-2: #f2f5f6;
+  --surface-3: #e6ebed;
+  --line: #d6dde1;
+  --line-soft: #e4e9ec;
+  --ink: #1a2227;
+  --ink-2: #4f5c64;
+  --ink-3: #85919a;
+  --accent: #1b6b70;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(27, 107, 112, 0.12);
+  --sel: rgba(27, 107, 112, 0.14);
+  --sel-strong: rgba(27, 107, 112, 0.24);
+  --focus: #2b8f96;
+  --danger: #b23b2a;
+  --danger-soft: rgba(178, 59, 42, 0.1);
+  --warn: #9a6a0a;
+  --warn-soft: rgba(224, 164, 46, 0.18);
+
+  --add-bg: #e3f3e6;
+  --add-bg-strong: #c5e8cd;
+  --add-ink: #1e6a37;
+  --del-bg: #fbe8e4;
+  --del-bg-strong: #f4cbc2;
+  --del-ink: #9b3423;
+
+  --lane-0: #1f9e8f;
+  --lane-1: #d9952a;
+  --lane-2: #d15c78;
+  --lane-3: #4677cf;
+  --lane-4: #8a68cc;
+  --lane-5: #6f9431;
+  --lane-6: #d4703a;
+  --lane-7: #5f7f90;
+
+  --shadow-pop: 0 12px 32px rgba(18, 32, 40, 0.18), 0 2px 6px rgba(18, 32, 40, 0.1);
+  --backdrop: rgba(10, 18, 22, 0.32);
+  --av-bg-s: 45%; --av-bg-l: 88%; --av-ink-s: 45%; --av-ink-l: 28%;
+  --btn-bg: #fbfcfc; --btn-hover: #f2f5f6; --input-bg: #fbfcfc;
+  --syn-keyword: #8a3fa0; --syn-string: #2c7a35; --syn-number: #b0571f; --syn-comment: #7f8b93;
+  --syn-title: #1d5fa8; --syn-type: #0f7477; --syn-attr: #9a5d12; --syn-meta: #66727a;
+  --syn-variable: #a23f2f; --syn-regexp: #2c7a35; --syn-builtin: #0f7477;
+  --radius: 6px;
+
+  /* Font scaling: sizes are written as calc(var(--fs) * N) so N is the size
+     at the default 13px interface font; --cs does the same for code. */
+  --fs: 1px;
+  --cs: 1px;
+  color-scheme: light;
+}
+
+/* Themes are applied by src/lib/themes.ts; colours above are the fallback. */
+
+/* Container queries (in the components) are written in rem: WebKitGTK
+   compares px in them with the zoomed size, so at 125% a pane counted as a
+   quarter wider than it is, and its narrow layout came too late. */
+
+* { box-sizing: border-box; }
+html, body, #app { height: 100%; margin: 0; }
+body {
+  font-family: var(--font-ui);
+  font-size: calc(var(--fs) * 13);
+  line-height: 1.4;
+  color: var(--ink);
+  background: var(--bg);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-drag: none;
+  cursor: default;
+}
+img, svg, a { -webkit-user-drag: none; }
+
+/* Round marks: a dot for a state, and the ring that turns while something's
+   going on. At most zooms 7px isn't a whole number of the screen's pixels,
+   and the circle comes out 8 by 9 of them, an egg. So they're rounded to
+   whole ones (--px is one: see applyAppearance), and a little over, or the
+   layout's own rounding takes one off again. */
+.pip, .spinner {
+  --across: calc(round(var(--d), var(--px, 1px)) + 0.01px);
+  width: var(--across); height: var(--across); border-radius: 50%; flex: none;
+}
+.spinner {
+  --d: 12px;
+  display: inline-block; border: 2px solid var(--line); border-top-color: var(--accent); animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { rotate: 1turn; } }
+
+/* An icon beside text that's too long gives way to nothing. */
+svg { flex: none; }
+body.dragging, body.dragging * { cursor: grabbing !important; }
+body.resizing-x, body.resizing-x * { cursor: col-resize !important; user-select: none; }
+body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select: none; }
+
+.mono { font-family: var(--font-mono); font-size: calc(var(--cs) * 12); font-variant-ligatures: none; }
+.muted { color: var(--ink-2); }
+.faint { color: var(--ink-3); }
+.selectable { user-select: text; cursor: text; }
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  /* The arrow, as in native desktop apps: the hand is for links. */
+  cursor: default;
+}
+button:disabled { opacity: 0.45; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; border-radius: 4px; }
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--btn-bg);
+  color: var(--ink);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.btn:hover:not(:disabled) { background: var(--btn-hover); }
+.btn:active:not(:disabled) { background: var(--surface-3); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.btn.primary:hover:not(:disabled) { filter: brightness(1.07); background: var(--accent); }
+.btn.danger { color: var(--danger); }
+.btn.danger.solid { background: var(--danger); color: #fff; border-color: var(--danger); }
+.btn.ghost { border-color: transparent; background: transparent; }
+.btn.ghost:hover:not(:disabled) { background: var(--surface-3); }
+.btn.small { height: 24px; padding: 0 8px; font-size: calc(var(--fs) * 12); }
+
+input[type="text"], input[type="password"], input:not([type]), textarea, select, .select {
+  font: inherit;
+  color: var(--ink);
+  background: var(--input-bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 6px 9px;
+  width: 100%;
+  user-select: text;
+}
+textarea { resize: none; line-height: 1.45; }
+input:focus, textarea:focus, select:focus, .select:focus-visible { outline: none; border-color: var(--focus); box-shadow: 0 0 0 3px var(--accent-soft); }
+input::placeholder, textarea::placeholder { color: var(--ink-3); }
+input:placeholder-shown { text-overflow: ellipsis; }
+/* Drawn here too, so a select looks like the inputs beside it rather than a
+   GTK widget: a plain box with a small caret made of two gradients. */
+select, .select {
+  appearance: none; -webkit-appearance: none;
+  padding-right: 26px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--ink-3) 50%), linear-gradient(135deg, var(--ink-3) 50%, transparent 50%);
+  background-position: calc(100% - 13px) 55%, calc(100% - 9px) 55%;
+  background-size: 4px 4px, 4px 4px;
+  background-repeat: no-repeat;
+}
+select:hover:not(:disabled), .select:hover:not(:disabled) { border-color: color-mix(in srgb, var(--ink-3) 60%, var(--line)); }
+select:disabled, .select:disabled { opacity: 0.5; }
+/* Drawn here rather than by the toolkit: WebKitGTK paints native checkboxes
+   with the desktop's GTK theme, so they came out white on dark themes. */
+input[type="checkbox"] {
+  appearance: none; -webkit-appearance: none;
+  width: 14px; height: 14px; margin: 0; flex: none;
+  border: 1px solid var(--ink-3); border-radius: 3px;
+  background: var(--input-bg);
+  vertical-align: middle;
+}
+input[type="checkbox"]:hover { border-color: var(--accent); }
+input[type="checkbox"]:checked, input[type="checkbox"]:indeterminate { background-color: var(--accent); border-color: var(--accent); }
+/* The tick and dash take the colour of text on the accent, light or dark. */
+input[type="checkbox"] { position: relative; }
+input[type="checkbox"]:checked::after, input[type="checkbox"]:indeterminate::after {
+  content: ""; position: absolute; box-sizing: content-box;
+}
+input[type="checkbox"]:checked::after {
+  left: 4px; top: 1px; width: 3px; height: 7px;
+  border: solid var(--accent-ink); border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+input[type="checkbox"]:indeterminate::after {
+  left: 2px; top: 5px; width: 8px; height: 2px; background: var(--accent-ink); border-radius: 1px;
+}
+input[type="checkbox"]:disabled { opacity: 0.5; }
+input[type="checkbox"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; box-shadow: none; }
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--line); border-radius: 10px; border: 3px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background: var(--ink-3); background-clip: content-box; border: 3px solid transparent; }
+::-webkit-scrollbar-corner { background: transparent; }
+
+/* Syntax highlighting (highlight.js classes), coloured by the theme. */
+.hljs-keyword, .hljs-selector-tag, .hljs-doctag, .hljs-section { color: var(--syn-keyword); }
+.hljs-string, .hljs-template-tag, .hljs-template-variable, .hljs-addition { color: var(--syn-string); }
+.hljs-number, .hljs-literal, .hljs-symbol, .hljs-bullet { color: var(--syn-number); }
+.hljs-comment, .hljs-quote { color: var(--syn-comment); font-style: italic; }
+.hljs-title, .hljs-title.function_, .hljs-function .hljs-title { color: var(--syn-title); }
+.hljs-type, .hljs-title.class_, .hljs-class .hljs-title, .hljs-built_in { color: var(--syn-type); }
+.hljs-attr, .hljs-attribute, .hljs-property, .hljs-selector-attr, .hljs-selector-class, .hljs-selector-id { color: var(--syn-attr); }
+.hljs-meta, .hljs-meta .hljs-keyword, .hljs-tag { color: var(--syn-meta); }
+.hljs-variable, .hljs-params, .hljs-name, .hljs-subst { color: var(--syn-variable); }
+.hljs-regexp, .hljs-link { color: var(--syn-regexp); }
+.hljs-emphasis { font-style: italic; }
+.hljs-strong { font-weight: 700; }
+
+/* Ref pills share the lane colours of the graph. */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  font-size: calc(var(--fs) * 11);
+  font-weight: 600;
+  white-space: nowrap;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: 1px solid color-mix(in srgb, var(--c) 45%, transparent);
+  background: color-mix(in srgb, var(--c) 14%, var(--surface));
+  color: color-mix(in srgb, var(--c) 70%, var(--ink));
+}
+/* The name in its own box: an ellipsis needs one (a flex container's bare text can't show it). */
+.pill .pn { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pill.head { background: var(--c); color: var(--surface); border-color: var(--c); }
+.pill.remote { border-style: dashed; font-weight: 500; }
+.pill.tag { border-radius: 3px; --c: var(--ink-3); }
+/* "+N": the labels a crowded row leaves out; click for the list. */
+.pill.extra { --c: var(--ink-3); font-variant-numeric: tabular-nums; }
+
+.drop-over { box-shadow: inset 0 0 0 2px var(--accent) !important; background: var(--accent-soft) !important; }
+
+.empty {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  padding: 24px;
+  text-align: center;
+  color: var(--ink-3);
+}
+.empty > div { max-width: calc(var(--fs) * 340); line-height: 1.5; }
+.empty strong { display: block; color: var(--ink-2); font-size: calc(var(--fs) * 14); margin-bottom: 4px; font-weight: 600; }
+/* The icon over a blank slate: quiet, in a soft rounded square. */
+.empty .glyph {
+  display: grid; place-items: center; width: 48px; height: 48px; margin: 0 auto 14px;
+  border-radius: 12px; background: var(--surface-3); color: var(--ink-3);
+}
+.empty .actions { display: flex; justify-content: center; gap: 8px; margin-top: 14px; }
+
+.kbd {
+  font-family: var(--font-mono);
+  font-size: calc(var(--fs) * 11);
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--btn-bg);
+  color: var(--ink-2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}
+
+/* Arbor's tooltips (src/lib/tooltip.ts): zoom and theme with the page. */
+.arbor-tip {
+  position: fixed; left: 0; top: 0; z-index: 1000; max-width: 340px;
+  padding: 4px 8px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #1f272b; color: #eef2f3; box-shadow: var(--shadow-pop);
+  font-family: var(--font-ui); font-size: calc(var(--fs) * 11.5); line-height: 1.35; font-weight: 400;
+  white-space: pre-line; overflow-wrap: anywhere; pointer-events: none;
+  opacity: 0; transition: opacity 0.08s;
+}
+.arbor-tip.on { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .arbor-tip { transition: none; } }

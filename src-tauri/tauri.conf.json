@@ -1,0 +1,88 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Arbor",
+  "version": "0.9.0",
+  "identifier": "app.arbor.git",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Arbor",
+        "width": 1320,
+        "height": 840,
+        "minWidth": 900,
+        "minHeight": 560,
+        "dragDropEnabled": false,
+        "visible": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src ipc: http://ipc.localhost; media-src 'self' blob:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "DeveloperTool",
+    "shortDescription": "A friendly Git client",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "linux": {
+      "deb": {
+        "depends": [
+          "git"
+        ],
+        "desktopTemplate": "linux/Arbor.desktop",
+        "files": {
+          "/usr/share/metainfo/app.arbor.git.metainfo.xml": "linux/app.arbor.git.metainfo.xml"
+        }
+      },
+      "rpm": {
+        "depends": [
+          "git"
+        ],
+        "desktopTemplate": "linux/Arbor.desktop",
+        "files": {
+          "/usr/share/metainfo/app.arbor.git.metainfo.xml": "linux/app.arbor.git.metainfo.xml"
+        }
+      },
+      "appimage": {
+        "files": {
+          "/usr/share/metainfo/app.arbor.git.metainfo.xml": "linux/app.arbor.git.metainfo.xml"
+        }
+      }
+    },
+    "longDescription": "Arbor is a Git client for Linux, the BSDs, macOS and Windows: drag-and-drop merging and rebasing, commit reordering, line-by-line staging, and an undo button that covers almost everything.",
+    "license": "GPL-3.0-or-later",
+    "licenseFile": "../LICENSE",
+    "copyright": "Copyright (C) 2026 The Arbor authors. Licensed under the GNU GPL, version 3 or later.",
+    "publisher": "The Arbor authors",
+    "macOS": {
+      "minimumSystemVersion": "10.15",
+      "signingIdentity": "-"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      },
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      }
+    },
+    "resources": {
+      "../LICENSE": "LICENSE",
+      "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
+    }
+  }
+}

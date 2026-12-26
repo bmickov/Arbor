@@ -1,0 +1,110 @@
+# Arbor as a snap, for the Snap Store (snapcraft.io/arbor).
+#
+# Build it with `snapcraft` in the project folder (it builds in an LXD
+# container or a Multipass VM), or for amd64 and arm64 at once with
+# `snapcraft remote-build`. Try it with
+# `sudo snap install --dangerous --classic ./arbor_*.snap`. See docs/snap.md
+# for publishing.
+#
+# Classic confinement: Arbor runs like any other app on the computer, not in
+# a sandbox, since a Git client has to reach any folder and run your git,
+# ssh, gpg, editor, merge tools, hooks and credential helpers. The Snap
+# Store grants classic confinement to a snap after a review.
+#
+# The build is Tauri's own: the .deb that `tauri build` makes, unpacked into
+# the snap, with GTK, WebKitGTK and Mesa from Ubuntu 22.04 (the base). A
+# classic snap can't use the GNOME platform snap or layouts, so they're in
+# the snap itself: snapcraft points every program and library at the snap's
+# copies (enable-patchelf), snap/local/classic-prime.sh points WebKitGTK at
+# its helper programs and writes the module caches, and
+# snap/local/arbor-launch points GTK, GLib and Mesa at the snap's modules.
+
+name: arbor
+title: Arbor
+base: core22
+adopt-info: arbor # version from package.json; description from the AppStream metadata
+summary: A friendly Git client
+license: GPL-3.0-or-later
+icon: src-tauri/icons/icon.png
+website: https://github.com/bmickov/Arbor
+source-code: https://github.com/bmickov/Arbor
+issues: https://github.com/bmickov/Arbor/issues
+grade: stable
+confinement: classic
+
+architectures:
+  - build-on: [amd64]
+  - build-on: [arm64]
+
+apps:
+  arbor:
+    command: bin/arbor-launch
+    desktop: usr/share/applications/Arbor.desktop
+    # Ties the snap to the AppStream ID, so software centres treat it as the
+    # same app as the .deb, .rpm and AppImage.
+    common-id: app.arbor.git
+
+parts:
+  arbor:
+    plugin: nil
+    # The committed project, cloned: not node_modules, src-tauri/target or
+    # anything else lying in the folder (which can be gigabytes). Commit
+    # changes before building them.
+    source: .
+    source-type: git
+    # Run from /snap/arbor/current, programs and libraries must load the
+    # snap's libraries and the base's (core22), never the computer's.
+    build-attributes: [enable-patchelf]
+    build-snaps:
+      - node/22/stable
+      - rustup/latest/stable
+    build-packages:
+      - build-essential
+      - curl
+      - git
+      - dpkg
+      - file
+      - libglib2.0-bin
+      - libssl-dev
+      - libwebkit2gtk-4.1-dev
+      - librsvg2-dev
+      - perl
+      - pkg-config
+    stage-packages:
+      - libwebkit2gtk-4.1-0
+      # The theme's icons are SVG.
+      - librsvg2-common
+      # GSettings through dconf, and the schemas GTK reads.
+      - dconf-gsettings-backend
+      - gsettings-desktop-schemas
+      - libgtk-3-common
+      # Typing with IBus (Chinese, Japanese, Korean…).
+      - ibus-gtk3
+      # OpenGL and EGL for GTK and WebKitGTK, with drivers matching them.
+      - libegl1
+      - libegl-mesa0
+      - libgl1
+      - libgl1-mesa-dri
+      - libglx-mesa0
+      - libgbm1
+    override-build: |
+      set -eu
+      rustup toolchain install stable --profile minimal
+      rustup default stable
+      # Software centres show the AppStream metadata's version and date.
+      sh scripts/update-metainfo.sh
+      npm ci
+      npx tauri build --bundles deb
+      dpkg -x src-tauri/target/release/bundle/deb/*.deb "$CRAFT_PART_INSTALL"
+      # The launcher names its icon by theme name; a snap's icon must be a
+      # file in the snap (snapcraft turns this into ${SNAP}/usr/share/…).
+      sed -i 's|^Icon=.*|Icon=/usr/share/icons/hicolor/128x128/apps/arbor.png|' \
+        "$CRAFT_PART_INSTALL/usr/share/applications/Arbor.desktop"
+      install -D -m 755 snap/local/arbor-launch "$CRAFT_PART_INSTALL/bin/arbor-launch"
+      sh snap/local/classic-prime.sh "$CRAFT_PART_INSTALL" "${CRAFT_PROJECT_NAME:-${SNAPCRAFT_PROJECT_NAME:-arbor}}"
+      version="$(node -p "require('./package.json').version")"
+      craftctl set version="$version"
+      # A pre-release (0.9.0-beta.1) can't go to the stable channel.
+      case "$version" in *-*) craftctl set grade=devel ;; esac
+    parse-info:
+      - usr/share/metainfo/app.arbor.git.metainfo.xml
