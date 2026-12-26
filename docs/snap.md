@@ -9,6 +9,10 @@ sandbox. A Git client has to open repositories in any folder, and run the
 git, ssh and gpg on your computer, your editor, diff and merge tools, Git
 hooks and credential helpers; a sandboxed snap can do none of that well.
 
+**It isn't in the Snap Store yet**: the store reviews classic snaps before
+they're published (step 3 below). Until then, build it as described here, or
+use the [.deb](https://github.com/bmickov/Arbor/releases/latest).
+
 ## Build and try it
 
 ```sh
@@ -41,21 +45,22 @@ Once, with your Snapcraft (Ubuntu One) account:
    pushes, Git LFS and hooks), ssh and gpg (signing), their editor and
    external diff and merge tools, credential helpers (Git Credential
    Manager, libsecret) and a terminal in a repository's folder. Until it's
-   granted, every upload waits for manual review.
+   granted, every upload waits for manual review, and the publishing step on
+   GitHub Actions fails. The snaps are built all the same, and the GitHub
+   release isn't affected.
 
-From then on, the Release workflow builds the snap for each new version (the
-Snap workflow, `.github/workflows/snap.yml`, alongside the other platforms)
-and uploads it to the `edge` channel. Set the repository variable
-`SNAP_CHANNEL` to `stable` (or `candidate`, `beta`) to publish there
-instead; pre-releases always go to `edge`. The GitHub release doesn't wait
-for the snap. You can also promote a revision from `edge` to `stable` on the
-snap's page at snapcraft.io (Releases tab), after trying it with
-`sudo snap install arbor --edge --classic`.
+The Release workflow (`.github/workflows/release.yml`) builds the snap for
+each new version, alongside the other platforms, and uploads it to the `edge`
+channel. Set the repository variable `SNAP_CHANNEL` to `stable` (or
+`candidate`, `beta`) to publish there instead; pre-releases always go to
+`edge`. The GitHub release doesn't wait for the snap. You can also promote a
+revision from `edge` to `stable` on the snap's page at snapcraft.io (Releases
+tab), after trying it with `sudo snap install arbor --edge --classic`.
 
-To build a snap from any branch without releasing, run the Snap workflow by
-hand (Actions → Snap → Run workflow): the amd64 and arm64 snaps are the
-run's artifacts (`snap-amd64`, `snap-arm64`), and you can publish them to a
-channel from the same form.
+To build a snap from any branch without releasing, run the Snap workflow
+(`.github/workflows/snap.yml`) by hand (Actions → Snap → Run workflow): the
+amd64 and arm64 snaps are the run's artifacts (`snap-amd64`, `snap-arm64`),
+and you can publish them to a channel from the same form.
 
 ## How the classic snap works
 
@@ -81,9 +86,11 @@ processor, which is slower.
 
 ## What's different in the snap
 
-- **Settings and the repository list** are in `~/.config/arbor`, shared
-  with a .deb, .rpm or AppImage install.
 - **Updates** come from the Snap Store, a few times a day. Preferences → Updates
   says so instead of checking GitHub; `snap refresh arbor` updates right away.
-- **git** is your computer's, as with the other packages: install it if
-  it's missing.
+- **git** isn't installed along with the snap, as it is with the .deb and
+  .rpm. Arbor uses your computer's: install it if it's missing.
+
+The rest is the same. The repository list is in `~/.config/arbor` and the
+preferences in `~/.local/share/app.arbor.git`, so they're shared with a .deb,
+.rpm or AppImage install.

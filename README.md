@@ -40,6 +40,9 @@ fournova and contains none of their code or artwork.
   push; drag commits to reorder them or onto your branch to cherry-pick.
 - **Conflicts without fear.** Each conflict side by side, mine against theirs,
   with one click per side. Arbor tells you a merge will conflict *before* you start.
+- **Your own git and ssh.** On Linux, macOS and the BSDs, Arbor fetches and
+  pushes with the git you have, so your SSH config, keys, credential helpers,
+  hooks and Git LFS work as they do in a terminal.
 - **Fast on big repositories.** History, blame and file lists load a page at a
   time, and diffs with millions of lines still scroll smoothly.
 - **Everywhere you work.** Native installers for Windows, macOS (Apple silicon
@@ -81,8 +84,9 @@ once; one Undo brings them back.
 
 ### Do anything from the keyboard
 
-Quick Actions (Ctrl+Shift+P or Ctrl+K) searches commands, branches, commits,
-files and repositories in one box. Every shortcut can be changed.
+Quick Actions (Ctrl+Shift+P or Ctrl+K) searches commands, branches, tags,
+commits, files and repositories in one box. Every command's shortcut can be
+changed.
 
 ![Quick Actions listing the commands and commits that match “merge”](docs/screenshots/quick-actions.png)
 
@@ -101,29 +105,35 @@ Get the latest version from the [**Releases page**](https://github.com/bmickov/A
 
 | System | File |
 | --- | --- |
-| **Windows** 10 and 11 | `Arbor_<version>_x64-setup.exe` (or the `.msi`) |
-| **macOS** 10.15+, Apple silicon and Intel | `Arbor_<version>_universal.dmg` |
-| **Debian, Ubuntu, Mint, Pop!_OS** | `Arbor_<version>_amd64.deb` / `_arm64.deb` |
-| **Fedora, openSUSE, RHEL** | `Arbor-<version>-1.x86_64.rpm` / `.aarch64.rpm` |
-| **Any Linux** | `Arbor_<version>_amd64.AppImage` / `_aarch64.AppImage` |
-| **FreeBSD** 14+ | `Arbor_<version>_freebsd_amd64.tar.gz` |
-| **Ubuntu and other Linux with snaps** | the Snap Store, once it's published there: `sudo snap install arbor --classic` |
+| **Windows** 10 and 11 (x64) | `Arbor_<version>_x64-setup.exe` (or the `.msi`) |
+| **macOS** 13 or newer, Apple silicon and Intel | `Arbor_<version>_universal.dmg` |
+| **Debian** 12+, **Ubuntu** 22.04+, and distributions based on them (Mint, Pop!_OS) | `Arbor_<version>_amd64.deb` / `_arm64.deb` |
+| **Fedora**, **openSUSE**, **RHEL** 10 with EPEL | `Arbor-<version>-1.x86_64.rpm` / `.aarch64.rpm` |
+| **Other Linux** with glibc 2.35 (2022) or newer | `Arbor_<version>_amd64.AppImage` / `_aarch64.AppImage` |
+| **FreeBSD** 14+ (x64) | `Arbor_<version>_freebsd_amd64.tar.gz` |
 
 ```sh
-# Debian/Ubuntu                 # Fedora/openSUSE
-sudo apt install ./Arbor_*.deb  sudo dnf install ./Arbor-*.rpm
+# Debian, Ubuntu
+sudo apt install ./Arbor_*.deb
+
+# Fedora, RHEL
+sudo dnf install ./Arbor-*.rpm
+
+# openSUSE
+sudo zypper install --allow-unsigned-rpm ./Arbor-*.rpm
 
 # AppImage
 chmod +x Arbor_*.AppImage && ./Arbor_*.AppImage
 
 # FreeBSD
-pkg install webkit2-gtk_41 git
+doas pkg install webkit2-gtk_41 git
 tar xzf Arbor_*_freebsd_amd64.tar.gz && cd arbor-* && doas ./install.sh
 ```
 
-The snap uses classic confinement: it isn't sandboxed, so it reaches every
-folder and uses your git, ssh, gpg, editor and merge tools like the other
-packages. See [docs/snap.md](docs/snap.md).
+Arbor isn't in the Snap Store yet: its snap uses classic confinement (no
+sandbox, so it can open any folder and use your own git, ssh and editor), and
+the store has to review that first. To build the snap yourself, see
+[docs/snap.md](docs/snap.md).
 
 The AppImage adds Arbor to your applications menu the first time it runs
 (a launcher in `~/.local/share/applications` and icons in
@@ -136,7 +146,8 @@ you to confirm: on **macOS**, open System Settings → Privacy & Security and
 choose *Open Anyway*; on **Windows**, choose *More info → Run anyway*. Each
 release lists SHA-256 checksums in `SHA256SUMS.txt`.
 
-Want the very latest? Every commit to `main` is built for every platform by
+Want the very latest? Every push to `main` that changes more than
+documentation is built for every platform by
 [GitHub Actions](https://github.com/bmickov/Arbor/actions/workflows/ci.yml):
 open a run and download the installers under *Artifacts* (you need to be
 signed in to GitHub).
@@ -165,23 +176,43 @@ address; nothing about your repositories is sent.
 
 ### From the terminal
 
-`arbor .` opens the repository you're in, and you can go straight to what you
-want to see:
+The .deb, .rpm and FreeBSD packages install an `arbor` command. `arbor .`
+opens the repository you're in, and you can go straight to what you want to
+see:
 
 ```sh
 arbor changes                  # what you've changed, and the commit message
 arbor history main             # a branch, a commit, or every version of a file
 arbor blame src/app.ts         # who last changed each line
 arbor compare feature/login    # what a branch has that yours doesn't
+arbor stashes                  # changes you've put aside
+arbor branches                 # which branches are merged, stale or gone
+arbor reflog                   # where HEAD has been, to recover lost commits
 ```
 
-If Arbor is already open, it opens there, in a tab. `arbor --help` lists
-everything. Without an argument, Arbor picks up where you left off (unless
-that's turned off).
+If Arbor is already open, it opens there, in a tab. `-C <folder>` works in
+another folder, as with git, and `arbor --help` lists everything. Without an
+argument, Arbor picks up where you left off (unless that's turned off).
 
-Settings live in your system's config folder: `~/.config/arbor` on Linux and
-the BSDs, `~/Library/Application Support/arbor` on macOS, and
-`%APPDATA%\arbor` on Windows.
+The other downloads have the command too, under a longer name:
+
+- **AppImage:** `path/to/Arbor_<version>_amd64.AppImage -C "$PWD" history`. An
+  AppImage doesn't start in the folder you're in, so it needs the `-C`.
+- **macOS:** `/Applications/Arbor.app/Contents/MacOS/arbor`, which an alias in
+  your shell's settings can shorten.
+- **Windows:** `%LOCALAPPDATA%\Arbor\arbor.exe`, or
+  `C:\Program Files\Arbor\arbor.exe` from the `.msi`. It opens a window of its
+  own each time.
+
+### Where Arbor keeps things
+
+| System | Repository list | Preferences and open tabs |
+| --- | --- | --- |
+| Linux, BSDs | `~/.config/arbor` | `~/.local/share/app.arbor.git` |
+| macOS | `~/Library/Application Support/arbor` | `~/Library/WebKit/app.arbor.git` |
+| Windows | `%APPDATA%\arbor` | `%LOCALAPPDATA%\app.arbor.git` |
+
+A repository's undo history is in its own `.git/arbor` folder.
 
 ## Features
 
@@ -194,8 +225,9 @@ Click a group to expand it.
   command, check out a branch, jump to a tag or commit (by message, author or
   ID), open a file's history, or switch repository
 - Say what to do with which branch: `merge radar`, `rebase onto main`,
-  `compare`, `checkout`, `push`, `rename`, `delete`. Or choose the command
-  first (Ctrl+Shift+M to merge) and the branch next
+  `squash`, `compare`, `checkout`, `push`, `rename`, `delete`. Or choose the
+  command first (Ctrl+Shift+M to merge) and the branch next
+- It opens with the commands you ran last
 
 </details>
 
@@ -239,6 +271,8 @@ Click a group to expand it.
   reflog, compare and file-browser lists, the split between a commit's
   details and its diff, and the columns of the repository list. Double-click
   a divider to reset it; sizes are saved
+- Fits small windows (down to 900×560) and large ones: the sidebar, the
+  history's columns and the diff's buttons adapt to the room they have
 
 </details>
 
@@ -246,9 +280,9 @@ Click a group to expand it.
 <summary><b>Pick up where you left off</b></summary>
 
 - When you quit and start Arbor again, it reopens your tabs on the same tab,
-  and each one comes back on the same view (Changes, History or Stashes), with
-  the same selected commit, file or stash, history search, branch filter and
-  scroll position
+  and each one comes back on the same view (also a comparison, a file's
+  history or the file browser), with the same selected commit, file or stash,
+  history search, filters and scroll position
 - The sidebar width and hidden state, the history split, expanded sidebar
   sections, and the window's size, position and maximised state come back too
 - On by default; turn it off in Preferences → General to start on the
@@ -262,6 +296,8 @@ Click a group to expand it.
 - Stage, unstage or discard whole files, single hunks, or individual lines
   (click a line, shift-click or drag to extend, ctrl-click to toggle)
 - Drag files between the Unstaged and Staged lists
+- What you save in an editor or do in a terminal shows up by itself, within
+  seconds
 - Commit composer with amend, skip-hooks, and a per-repo saved draft
 - **Commit and push** in one go: the ▾ beside Commit, or Ctrl+Shift+Enter.
   Amending a commit you already pushed asks first, then force pushes it
@@ -320,7 +356,8 @@ Click a group to expand it.
 - Commit graph for all branches, the current branch, or any single branch.
   A branch keeps its colour, and the one you're on is always the first
 - **Back and forward** through where you've been, as in a browser: the arrows
-  in the toolbar, Alt+Left and Alt+Right, or a mouse's side buttons
+  in the toolbar (right-click one for the list), Alt+Left and Alt+Right, or a
+  mouse's side buttons
 - Commits you haven't pushed (↑) or pulled (↓) yet are marked
 - **Contained in**: which branches and tags have a commit
 - Commit details with per-file diffs, unified or side by side, and image previews
@@ -335,7 +372,7 @@ Click a group to expand it.
   presets). `#123` links to the issue automatically for GitHub, GitLab and
   Codeberg remotes
 - **Syntax highlighting** in diffs, the file browser and the conflict wizard,
-  for about 50 languages (turn it off in Preferences → Diffs & Git)
+  for more than 30 languages (turn it off in Preferences → Diffs & Git)
 - Signature checks: signed commits show **Verified** when the key is trusted
   (your GPG keyring, or `gpg.ssh.allowedSignersFile` for SSH), **Signed** when
   it can't be confirmed, and **Bad signature** when it doesn't match
@@ -353,12 +390,12 @@ Click a group to expand it.
 - **One file's changes**: right-click a file in a commit to apply just its
   changes to your working copy, or undo them there, keeping your other
   edits to it; in a stash, apply just that file
-- **Select several commits** (Ctrl+click, Shift+click, Shift+arrows), as in
-  Fork or Tower: cherry-pick or revert them all as one operation (it pauses
-  on conflicts like a rebase, and one Undo takes it back), squash neighbours
-  into one with a message you edit, remove them, or copy their IDs. A run of
-  consecutive commits shows everything they changed together; two commits
-  anywhere show what changed from one to the other
+- **Select several commits** (Ctrl+click, Shift+click, Shift+arrows):
+  cherry-pick or revert them all as one operation (it pauses on conflicts like
+  a rebase, and one Undo takes it back), squash neighbours into one with a
+  message you edit, remove them, or copy their IDs. A run of consecutive
+  commits shows everything they changed together; two commits anywhere show
+  what changed from one to the other
 - **Diff options** (the sliders button beside a diff): show the entire file,
   ignore whitespace, show spaces and tabs, side by side, and how many lines
   around each change. Characters that hide in code (zero-width spaces, those
@@ -398,17 +435,18 @@ Click a group to expand it.
 - Select several branches with Ctrl+click or Shift+click and delete them at
   once. One confirmation lists them, flags any with unmerged commits (with a
   "Delete only merged" choice), and one Undo brings them all back
-- **Branch folders**, as in Tower: branches named with slashes
-  (`feature/login`, `feature/signup`) are grouped in folders in the sidebar,
-  local and remote. Folders remember whether they're open; right-click one to
-  expand or collapse them all, or to select its branches (to delete them, say).
-  Filtering shows the plain list
-- **Archive branches you're done with**, as in Tower: the sidebar marks the
-  ones that are merged (squash and rebase merges too) or stale, and "Archive"
-  on a branch moves it to an Archived section, out of the way. Nothing is
-  deleted: check it out, merge it or bring it back from there. "Archive merged
-  and stale branches…" (right-click Branches, or Quick Actions) lists them to
-  choose from, and Preferences → General can have it done automatically
+- **Branch folders**: branches named with slashes (`feature/login`,
+  `feature/signup`) are grouped in folders in the sidebar, local and remote.
+  Folders remember whether they're open; right-click one to expand or collapse
+  them all, or to select its branches (to delete them, say). Filtering shows
+  the plain list
+- **Archive branches you're done with**: the sidebar marks the ones that are
+  merged (squash and rebase merges too), stale, or gone from the remote, and
+  "Archive" on a branch moves it to an Archived section, out of the way.
+  Nothing is deleted: check it out, merge it or bring it back from there.
+  "Archive merged and stale branches…" (right-click Branches, or Quick
+  Actions) lists them to choose from, and Preferences → General can have it
+  done automatically
 - **Squash merge**: "Squash merge into …" on a branch (or when you drop one
   on another, or in Compare) stages all of its changes as one change, with a
   message listing its commits, for you to commit. Abort or Undo puts things back
@@ -418,24 +456,23 @@ Click a group to expand it.
 - Drag a commit onto the current branch to cherry-pick it
 - **Conflict prediction**: merging or rebasing a branch that would conflict
   says so first, listing the files, so you can cancel or go ahead
-- Fetch, pull (merge or rebase), push with rejection handling, with progress
-  and a way to **stop**. Every fetch,
-  including the one a pull does and the background one, prunes: branches
-  deleted on the remote are marked "gone", and Arbor says so, with a link to
-  Branches Review
-  (a rejected push of the current branch offers to pull, then push again)
+- Fetch, pull (merge or rebase) and push, with progress and a way to **stop**.
+  A rejected push of the current branch offers to pull, then push again
+- Every fetch prunes, including the one a pull does and the background one:
+  branches deleted on the remote are marked "gone", and Arbor says so, with a
+  link to Branches Review
 - **Check out remote branches** from the branch menu in the toolbar, the
   branch switcher (Ctrl+P) or the sidebar; if a local branch already has
   that name and tracks something else, Arbor asks for another name instead
   of switching to the wrong branch
-- **Pull from any branch**, as in Tower: the Pull dialog (the ▾ beside Pull, or
+- **Pull from any branch**: the Pull dialog (the ▾ beside Pull, or
   Ctrl+Shift+L) pulls any remote branch into the current one, merging or,
   with "Rebase instead of merging" ticked (remembered for next time),
   rebasing; it shows how many commits it brings in, can stash your uncommitted
   changes and put them back afterwards, and can make it the branch's
   upstream. Right-click a remote branch (or drag it onto the current one)
   for "Pull origin/x into main", with or without rebase. Pulling a branch
-  that tracks nothing opens the dialog.
+  that tracks nothing opens the dialog
 - **Sync**: pull, then push, in one click
 - **Check out a pull request** by its number or link (Quick Actions), from
   GitHub, GitLab, Codeberg, Gitea or Forgejo
@@ -449,9 +486,9 @@ Click a group to expand it.
 - Remotes with a separate push URL (`remote.<name>.pushurl`) push there
 - **Fetch automatically** in the background (every 10 minutes by default), so
   the counts of commits to pull stay current
-- **What's new, as in Tower**: every fetch (yours or the background one, in
-  any open repository) says what came in on *any* remote branch, not just
-  the one checked out: "3 new commits on origin/feature and new branch
+- **What's new**: every fetch (yours or the background one, in any open
+  repository) says what came in on *any* remote branch, not just the one
+  checked out: "3 new commits on origin/feature and new branch
   origin/fix-login", with Pull (when it's your branch), Show, or Open. In the
   background it's a desktop notification (turn it off in Preferences →
   Diffs & Git); Fetch all in the repository list names the repositories
@@ -459,8 +496,6 @@ Click a group to expand it.
 - Large repositories stay quick: the sidebar lists hundreds of remote
   branches or tags a page at a time, and a commit many branches point at
   shows a few labels and "+N" (click for the rest)
-- Fits small windows (down to 900×560) and large ones: the sidebar, the
-  history's columns and the diff's buttons adapt to the room they have
 - **Safe force push**: force pushes check the remote first, like
   `--force-with-lease`, and refuse if someone pushed since your last fetch
 - **Your own git and ssh do the talking** (on Linux, the BSDs and macOS):
@@ -536,8 +571,8 @@ Click a group to expand it.
   (including squash and rebase merges, which plain Git can't tell), commits
   ahead and behind, upstream status (flags branches whose remote branch was
   deleted), and when it was last touched
-- Filter by merged, not merged, stale (30 days to a year) or upstream gone,
-  select, and archive or delete in bulk; one Undo restores them
+- Filter by merged, not merged, stale (30 days to a year), upstream gone or
+  archived, select, and archive or delete in bulk; one Undo restores them
 
 </details>
 
@@ -546,7 +581,7 @@ Click a group to expand it.
 
 - Stash with a message, optionally including new files or keeping staged changes
 - Apply, apply-and-remove, delete, or turn a stash into a branch
-- **Snapshots** (the ▾ beside Stash, or the command palette): save every
+- **Snapshots** (the ▾ beside Stash, or Quick Actions): save every
   current change, new files included, as a stash while your working copy
   stays exactly as it is. "Go back to this point…" on any stash makes the
   working copy what it holds, saving where you are now as a snapshot first
@@ -563,9 +598,10 @@ Click a group to expand it.
 - Ctrl+Z undoes commits, amends, staging, discards (even of untracked files),
   merges, rebases, history rewrites, cherry-picks, reverts, resets, checkouts,
   branch and tag creation, deletion and renames, stash operations, and remote changes
-- **Undo history**: the ▾ beside Undo (or right-click it) to see recent operations and undo back
-  to any of them in one go
-- The undo history lives in `.git/arbor/undo.json`, so it survives restarts
+- **Undo history**: the ▾ beside Undo (or right-click it) to see recent
+  operations and undo back to any of them in one go
+- The last 100 operations are kept in `.git/arbor/undo.json`, so they can
+  still be undone after a restart
 - Undo refuses rather than guesses when the repository changed since the
   operation, or when files have been edited since that it would overwrite
 
@@ -586,8 +622,11 @@ Click a group to expand it.
 
 Open with **Ctrl+,** or the sliders button.
 
-- **General:** pick up where you left off (on by default); on Linux and the
-  BSDs, add Arbor to the applications menu (on by default, for AppImages)
+- **General:** pick up where you left off (on by default); mark merged and
+  stale branches in the sidebar (on by default), archive them automatically,
+  and how many days without a commit make a branch stale (30 to 365, 90 by
+  default); on Linux and the BSDs, add Arbor to the applications menu (on by
+  default, for AppImages)
 - **Theme:** System (follows your desktop), Arbor Light, Arbor Dark, or
   **Ubuntu Dark**, which matches Ubuntu's Yaru dark style with Ubuntu orange accents
 - **Zoom:** 67–200%, as in a browser: everything gets bigger or smaller
@@ -599,18 +638,20 @@ Open with **Ctrl+,** or the sliders button.
   By default code scales along with the interface text, keeping the size
   difference you set; turn off "Scale with interface text" to keep it fixed.
   History rows and the graph scale with the interface text size
-- **Diffs & Git:** context lines (or the entire file), when to ask before showing large diffs,
-  syntax highlighting, changed-word highlighting, your editor, external diff
-  and merge tools, ignore whitespace, show spaces and tabs, side-by-side
-  history diffs, how often to fetch automatically, pull with rebase, stash
-  local changes to pull
+- **Diffs & Git:** context lines (or the entire file), when to ask before
+  showing large diffs, syntax highlighting, changed-word highlighting, ignore
+  whitespace, show spaces and tabs, side-by-side history diffs, your editor,
+  external diff and merge tools, how often to fetch automatically, whether to
+  tell you about new commits, pull with rebase, stash local changes to pull
 - **Commits:** commit templates, messages written by AI, author profiles,
   issue-tracker links, and commit signing
-- **Keyboard:** every shortcut below can be changed. Click it and press new keys;
-  if another action used them, it's unassigned and you're told which
+- **Keyboard:** the shortcut of every command, also of those that don't have
+  one yet. Click it and press new keys; if another command used them, it loses
+  them and you're told which. (Alt+1 … Alt+9, the arrow keys, Space and Esc
+  are fixed)
 - **Updates:** your version and how it was installed, **Check for updates**,
-  the new version's release notes and **Install and restart**, and whether
-  to check automatically (on by default)
+  the new version's release notes, **Install and restart** or **Skip this
+  version**, and whether to check automatically (on by default)
 
 ## Keyboard
 
@@ -665,17 +706,17 @@ On macOS, Ctrl in the table below is ⌘ (Command), Alt is ⌥ and Shift is ⇧.
 
 ## Build from source
 
-You need [Rust](https://rustup.rs) (1.80 or newer), [Node.js](https://nodejs.org)
-20.19 or newer, Git, and the system libraries Tauri uses:
+You need [Rust](https://rustup.rs) 1.90 or newer, [Node.js](https://nodejs.org)
+22.18 or newer, Git, and the system libraries Tauri uses:
 
 | System | Install first |
 | --- | --- |
-| Debian/Ubuntu | `sudo apt install build-essential libssl-dev libwebkit2gtk-4.1-dev librsvg2-dev patchelf` |
+| Debian/Ubuntu | `sudo apt install build-essential file libssl-dev libwebkit2gtk-4.1-dev librsvg2-dev patchelf xdg-utils` |
 | Fedora | `sudo dnf install gcc openssl-devel webkit2gtk4.1-devel librsvg2-devel` |
 | Arch | `sudo pacman -S base-devel openssl webkit2gtk-4.1 librsvg` |
 | macOS | Xcode command line tools: `xcode-select --install` |
 | Windows | [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with "Desktop development with C++"; WebView2 is part of Windows 10/11 |
-| FreeBSD | `pkg install rust node npm pkgconf webkit2-gtk_41 librsvg2-rust` |
+| FreeBSD | `doas pkg install rust node npm pkgconf webkit2-gtk_41 librsvg2-rust` |
 
 ```sh
 npm install
@@ -693,45 +734,49 @@ Backend tests run against throwaway repositories (they need the `git` command):
 cd src-tauri && cargo test
 ```
 
-`npm run check` checks the UI's types and runs its tests (these need Node.js
-22.18 or newer).
+`npm run check` checks the UI's types and runs its tests.
 
 ### Continuous integration and releases
 
 Everything is built by [GitHub Actions](https://github.com/bmickov/Arbor/actions)
 from the workflows in `.github/workflows`:
 
-- **CI** (`ci.yml`) runs on every push to `main` and every pull request: type
-  checks, the backend tests on Linux, macOS and Windows, then builds the
-  installers for every platform (`build.yml`): Windows x64 (`.exe` and
-  `.msi`), macOS universal (`.dmg`), Linux x64 and arm64 (`.deb`, `.rpm`,
-  AppImage) and FreeBSD x64 (`.tar.gz`). Each run keeps them as downloadable
-  *Artifacts* for 90 days.
+- **CI** (`ci.yml`) runs on every push to `main` and every pull request,
+  except when only documentation changed: type checks, the backend tests on
+  Linux, macOS and Windows, then builds the installers for every platform
+  (`build.yml`): Windows x64 (`.exe` and `.msi`), macOS universal (`.dmg`),
+  Linux x64 and arm64 (`.deb`, `.rpm`, AppImage) and FreeBSD x64 (`.tar.gz`).
+  Each run keeps them as downloadable *Artifacts* for 90 days. To start it by
+  hand, choose *Run workflow* on its page in the Actions tab.
 - **Releases** (`release.yml`): bump the version in `package.json`,
   `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`, run `cargo check` in
   `src-tauri` so `Cargo.lock` picks up the new version, commit, and push to
   `main`. (CI also sets the version and date in the AppStream metadata,
   `src-tauri/linux/app.arbor.git.metainfo.xml`; `scripts/update-metainfo.sh`
-  does the same locally.) Once that commit's checks and tests pass, CI tags it (`v0.9.0`)
-  and starts the Release workflow, which builds everything and publishes a
-  GitHub release with all installers and a `SHA256SUMS.txt` (Arbor's update
-  check finds new versions through that file, so keep it and the installers'
-  names as they are). Pushes that
-  don't change the version don't release anything. CI fails if the three
-  version numbers disagree. You can also push a tag yourself
-  (`git tag v0.9.0 && git push origin v0.9.0`); CI then sees it exists and
-  leaves it alone.
+  does the same locally.) Once that commit's checks and tests pass, CI tags
+  it (`v1.2.3`) and starts the Release workflow, which builds everything and
+  publishes a GitHub release with all installers and a `SHA256SUMS.txt`
+  (Arbor's update check finds new versions through that file, so keep it and
+  the installers' names as they are). Pushes that don't change the version
+  don't release anything. CI fails if the three version numbers disagree.
 
-  Tags with a suffix (`v0.9.0-beta.1`) are published as pre-releases. If
-  a platform's build fails or times out, the release is published with the
-  others and its notes say what's missing; to add it later, run the Release
-  workflow by hand from the Actions tab and enter the same tag.
-- **Snap**: the Release workflow also builds the snap (`snap/snapcraft.yaml`,
-  through the Snap workflow) for amd64 and arm64, and publishes it to the
-  Snap Store when the `SNAPCRAFT_STORE_CREDENTIALS` secret is set: to
-  `edge`, or the channel in the `SNAP_CHANNEL` repository variable. Run the
-  Snap workflow by hand to build one from any branch. See
-  [docs/snap.md](docs/snap.md).
+  You can also push a tag yourself:
+  `git tag v1.2.3 && git push origin v1.2.3`. That releases right away,
+  without waiting for the tests; CI then sees the tag exists and leaves it
+  alone.
+
+  Tags with a suffix (`v1.2.3-beta.1`) are published as pre-releases. If a
+  platform's build fails or times out, the release is published with the
+  others and its notes say what's missing. GitHub locks this repository's
+  releases once they're published (*immutable releases*): files can't be added
+  or replaced, and a version can't be released twice, so what was missing
+  comes with the next version.
+- **Snap** (`snap/snapcraft.yaml`): the Release workflow also builds the snap
+  for amd64 and arm64, and publishes it to the Snap Store when the
+  `SNAPCRAFT_STORE_CREDENTIALS` secret is set: to `edge`, or the channel in
+  the `SNAP_CHANNEL` repository variable. The GitHub release doesn't depend on
+  it. To build a snap from any branch, run the Snap workflow (`snap.yml`) by
+  hand. See [docs/snap.md](docs/snap.md).
 - **Code signing** is optional. macOS builds are ad-hoc signed; to sign and
   notarize with an Apple Developer ID, add the repository secrets listed in
   `build.yml`.
@@ -745,7 +790,7 @@ from the workflows in `.github/workflows`:
   program, and leaves that to libgit2 where there's none (and on Windows)
 - `src-tauri/src/ask.rs` — the questions ssh and git ask while they work,
   passed on to Arbor's window; `agent.rs` has commit messages written;
-  `cli.rs` is the command line
+  `cli.rs` is the command line; `update.rs` finds and installs new versions
 - `src-tauri/src/lib.rs` — Tauri commands; libgit2 work runs on worker threads
 - `src/` — Svelte 5 UI. `lib/state.svelte.ts` holds app state and the `run()`
   wrapper (busy state, errors, auth prompts, auto-stash, refresh);
