@@ -1300,7 +1300,7 @@ async function hookSaidNo(where: string, err: string): Promise<boolean> {
 async function askCredentials(reason: string, retry: boolean): Promise<Creds | null> {
   const r = await dialog.show({
     title: retry ? "Those credentials didn't work" : "Sign in to the remote",
-    body: `The remote needs a username and password. For GitHub and GitLab, use a personal access token as the password.\n\n${reason}`,
+    body: ["The remote needs a username and password. For GitHub and GitLab, use a personal access token as the password.", reason].filter(Boolean).join("\n\n"),
     fields: [
       { key: "username", label: "Username" },
       { key: "password", label: "Password or token", type: "password" },

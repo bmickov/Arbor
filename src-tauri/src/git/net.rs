@@ -77,7 +77,11 @@ fn explain(text: &str, what: &str) -> Error {
     let has = |list: &[&str]| list.iter().any(|p| t.contains(p));
     let plain = |s: &str| Error::Msg(format!("{s}\n\n{details}"));
     if has(&["could not read username", "could not read password", "authentication failed for", "invalid username or", "http basic: access denied"]) {
-        return Error::AuthRequired(details);
+        // "could not read Username for 'https://github.com': terminal prompts
+        // disabled" only means nobody has been asked yet: say who asks.
+        let site = |l| str::strip_prefix(l, "could not read ").and_then(|l| l.split('\'').nth(1)).unwrap_or(l);
+        let reason: Vec<&str> = details.lines().filter(|l| !l.starts_with("unable to read askpass response")).map(site).collect();
+        return Error::AuthRequired(reason.join("\n"));
     }
     if has(&["remote host identification has changed"]) {
         return plain("The server's key isn't the one this computer knows it by, so nothing was sent. If the server was set up again, remove its old key with ssh-keygen -R <server> and try again; if not, someone may be pretending to be it.");
@@ -463,8 +467,10 @@ mod tests {
         let denied = msg("git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.");
         assert!(denied.starts_with("The server didn't accept your SSH key."), "{denied}");
         assert!(msg("ssh: Could not resolve hostname nope.invalid: Name or service not known\nfatal: Could not read from remote repository.").starts_with("Couldn't find the server"), "resolve");
-        assert!(matches!(explain("fatal: Authentication failed for 'https://github.com/x/y.git/'", ""), Error::AuthRequired(_)));
-        assert!(matches!(explain("error: unable to read askpass response from '/run/x'\nfatal: could not read Username for 'https://github.com': terminal prompts disabled", ""), Error::AuthRequired(_)));
+        let wrong = "remote: Invalid username or token.\nfatal: Authentication failed for 'https://github.com/x/y.git/'";
+        assert_eq!(msg(wrong), "AUTH_REQUIRED:Invalid username or token.\nAuthentication failed for 'https://github.com/x/y.git/'");
+        let nobody_asked = "error: unable to read askpass response from '/run/x'\nfatal: could not read Username for 'https://github.com': terminal prompts disabled";
+        assert_eq!(msg(nobody_asked), "AUTH_REQUIRED:https://github.com");
         assert!(msg("ERROR: Repository not found.\nfatal: Could not read from remote repository.").contains("no repository at that URL"));
         assert_eq!(msg("Receiving objects: done\nfatal: early EOF\nfatal: early EOF"), "The fetch failed.\n\nearly EOF");
         assert!(denied.ends_with("\n\ngit@github.com: Permission denied (publickey)."), "{denied}");
