@@ -382,7 +382,7 @@
             </label>
             <label class="toggle">
               <input type="checkbox" checked={s.syntax} onchange={() => { s.syntax = !s.syntax; save(); }} />
-              <span><b>Syntax highlighting</b><small>Colour keywords, strings and comments in diffs and the file browser, for about 50 languages.</small></span>
+              <span><b>Syntax highlighting</b><small>Colour keywords, strings and comments in diffs and the file browser, for more than 30 languages.</small></span>
             </label>
             <label class="toggle">
               <input type="checkbox" checked={s.ignoreWhitespace} onchange={() => { s.ignoreWhitespace = !s.ignoreWhitespace; save(); }} />

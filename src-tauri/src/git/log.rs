@@ -540,7 +540,7 @@ pub fn contained_in(repo_path: &str, id: &str) -> Result<Contained> {
                 stack.pop();
                 continue;
             }
-            if known.len() % 1024 == 0 && std::time::Instant::now() > deadline {
+            if known.len().is_multiple_of(1024) && std::time::Instant::now() > deadline {
                 complete = false;
                 break 'tips;
             }

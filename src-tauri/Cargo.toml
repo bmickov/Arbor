@@ -5,7 +5,7 @@ description = "A friendly Git client for Linux, the BSDs, macOS and Windows"
 license = "GPL-3.0-or-later"
 authors = ["The Arbor authors"]
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.90"
 
 [lib]
 name = "arbor_lib"
