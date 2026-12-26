@@ -1,7 +1,7 @@
 # Publishes a release: builds every platform and attaches the installers to
 # a GitHub release for a version tag. CI starts it on its own after tagging a
 # push to main whose version is new (see the tag job in ci.yml); pushing a
-# tag yourself (git tag v0.6.0 && git push origin v0.6.0) also works. The tag
+# tag yourself (git tag v1.2.3 && git push origin v1.2.3) also works. The tag
 # must match the version in package.json, src-tauri/Cargo.toml and
 # src-tauri/tauri.conf.json.
 name: Release
@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing tag to (re)build and publish, e.g. v0.6.0
+        description: Existing tag to build and publish, e.g. v1.2.3
         required: true
 
 concurrency:
@@ -116,8 +116,8 @@ jobs:
 
   # Publishes whatever was built, even when some platforms failed or timed
   # out, so one slow or broken runner doesn't hold back everyone else. The
-  # notes list only the files that are there. Run this workflow again by hand
-  # for the same tag later to add the missing ones (files are replaced).
+  # notes list only the files that are there. A published release is immutable
+  # (a setting of the repository), so what's missing comes with the next version.
   publish:
     name: Publish release
     needs: [version, build]
@@ -156,23 +156,23 @@ jobs:
               echo "| **Windows** 10 and 11 (x64) | \`Arbor_${VERSION}_x64-setup.exe\` (installer), or the \`.msi\` |"
             else missing="$missing Windows,"; fi
             if has '*.dmg'; then
-              echo "| **macOS** 10.15 or later (Apple silicon and Intel) | \`Arbor_${VERSION}_universal.dmg\` |"
+              echo "| **macOS** 13 or newer (Apple silicon and Intel) | \`Arbor_${VERSION}_universal.dmg\` |"
             else missing="$missing macOS,"; fi
             if has '*.deb'; then
-              echo "| **Debian, Ubuntu, Mint, Pop!_OS** | $(ls *.deb | sed 's/.*/\`&\`/' | paste -sd ' ' | sed 's/ / or /g') |"
+              echo "| **Debian** 12+, **Ubuntu** 22.04+, and distributions based on them | $(ls *.deb | sed 's/.*/\`&\`/' | paste -sd ' ' | sed 's/ / or /g') |"
             fi
             if has '*.rpm'; then
-              echo "| **Fedora, openSUSE, RHEL** | $(ls *.rpm | sed 's/.*/\`&\`/' | paste -sd ' ' | sed 's/ / or /g') |"
+              echo "| **Fedora**, **openSUSE**, **RHEL** 10 with EPEL | $(ls *.rpm | sed 's/.*/\`&\`/' | paste -sd ' ' | sed 's/ / or /g') |"
             fi
             if has '*.AppImage'; then
-              echo "| **Any Linux** | $(ls *.AppImage | sed 's/.*/\`&\`/' | paste -sd ' ' | sed 's/ / or /g') |"
+              echo "| **Other Linux** with glibc 2.35 or newer | $(ls *.AppImage | sed 's/.*/\`&\`/' | paste -sd ' ' | sed 's/ / or /g') |"
             else missing="$missing Linux,"; fi
             if has '*freebsd*.tar.gz'; then
               echo "| **FreeBSD** 14+ (x64) | \`$(ls *freebsd*.tar.gz)\` |"
             else missing="$missing FreeBSD,"; fi
             echo
             if [ -n "$missing" ]; then
-              echo "> **Coming later:**${missing%,}. The build didn't finish in time; the files will be added to this release."
+              echo "> **Not in this release:**${missing%,}. The build didn't finish; the next version will have it."
               echo
             fi
             echo "The builds aren't signed with a paid certificate yet, so the first launch asks for confirmation:"
