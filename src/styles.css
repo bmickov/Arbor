@@ -279,3 +279,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--focus); outline-
 }
 .arbor-tip.on { opacity: 1; }
 @media (prefers-reduced-motion: reduce) { .arbor-tip { transition: none; } }
+
+/* What was searched for, in a diff or a file (lib/find.svelte.ts). */
+mark.find { background: color-mix(in srgb, var(--warn) 32%, transparent); color: inherit; border-radius: 2px; }
+mark.find.now { background: var(--warn); color: var(--bg); box-shadow: 0 0 0 1px var(--warn); }

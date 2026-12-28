@@ -65,3 +65,21 @@ export function pathFilter(text: string): ((path: string) => boolean) | null {
     return words.every((w) => p.includes(w));
   };
 }
+
+/**
+ * Scroll a diff or a file to the current match (`mark.now`), unless it's in
+ * view. `at`: where its line is, when it may not be on the page yet (only
+ * lines in view are). `top` and `left`: how much of the box is under
+ * something that stays put.
+ */
+export async function revealLine(box: HTMLElement, at?: { y: number; height: number }, { top = 0, left = 0 } = {}) {
+  const above = Math.round(box.clientHeight / 3);
+  if (at && (at.y < box.scrollTop + top || at.y + at.height > box.scrollTop + box.clientHeight)) box.scrollTop = at.y - above;
+  // Two frames: one tells the list it scrolled, the next has the new lines.
+  for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+  const mark = box.querySelector("mark.now")?.getBoundingClientRect();
+  if (!mark) return;
+  const b = box.getBoundingClientRect();
+  if (mark.top < b.top + top || mark.bottom > b.top + box.clientHeight) box.scrollTop += mark.top - b.top - above;
+  if (mark.left < b.left + left || mark.right > b.left + box.clientWidth) box.scrollLeft += mark.left - b.left - left - (box.clientWidth - left) / 3;
+}

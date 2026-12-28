@@ -2,6 +2,8 @@
   // How diffs are shown, from beside them (as in Fork or GitHub Desktop):
   // the whole file or just around the changes, whitespace, side by side.
   // The same settings as in Preferences → Diffs & Git, for every diff.
+  import { finding } from "../lib/find.svelte";
+  import { keyText } from "../lib/platform";
   import { app } from "../lib/state.svelte";
   import { menu, type MenuItem } from "../lib/ui.svelte";
   import Icon from "./Icon.svelte";
@@ -34,6 +36,9 @@
   }
 </script>
 
+<button class="dopts" onclick={() => finding.any()} title={keyText("Find in these changes (Ctrl+Alt+F)")} aria-label="Find in these changes">
+  <Icon name="search" size={13} />
+</button>
 <button class="dopts" class:on={changed} onclick={open} title="How diffs are shown" aria-label="How diffs are shown" aria-haspopup="menu">
   <Icon name="settings" size={13} />
 </button>

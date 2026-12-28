@@ -1,8 +1,13 @@
 <script lang="ts">
   // A read-only text viewer with line numbers. Only the lines in view are in
   // the DOM, so files with hundreds of thousands of lines stay fast.
+  import { Finder, searchable } from "../lib/find.svelte";
   import { Highlighter, languageFor } from "../lib/highlight";
   import { app } from "../lib/state.svelte";
+  import FindBar from "./FindBar.svelte";
+
+  import { untrack } from "svelte";
+  import { revealLine } from "../lib/rows";
 
   let { text, path = "", line = 0 }: { text: string; path?: string; /** 1-based line to show and highlight. */ line?: number } = $props();
 
@@ -26,9 +31,19 @@
     return lang ? new Highlighter(lang, (i) => ls[i], ls.length) : null;
   });
 
+  const finder = new Finder({
+    count: () => lines.length,
+    each: (see) => void lines.every(see),
+    top: () => Math.ceil(scrollTop / lineH),
+    show: (l) => {
+      if (scroller) revealLine(scroller, { y: l * lineH, height: lineH });
+    },
+  });
+
   // A new file starts at the top, or at the line asked for.
   $effect(() => {
     void path;
+    untrack(() => finder.moved());
     const l = line;
     if (!scroller) return;
     const top = l > 0 ? Math.max(0, (l - 1) * lineH - scroller.clientHeight / 3) : 0;
@@ -37,20 +52,24 @@
   });
 </script>
 
+<div class="tvs" use:searchable={finder}>
+{#if finder.open}<FindBar {finder} />{/if}
 <div class="tv mono" bind:this={scroller} bind:clientHeight={viewH} onscroll={(e) => (scrollTop = e.currentTarget.scrollTop)}
   style="--lh: {lineH}px; --nw: calc({digits}ch + 18px)">
   <div class="space" style="height: {lines.length * lineH + 40}px; min-width: calc({widest}ch + {digits}ch + 50px)">
     <div class="win" style="transform: translateY({first * lineH}px)">
       {#each lines.slice(first, last) as l, k (first + k)}
-        {@const html = hl?.get(first + k) ?? null}
+        {@const html = finder.mark(hl?.get(first + k) ?? null, l, first + k)}
         <div class="ln" class:hit={first + k + 1 === line}><span class="no">{first + k + 1}</span><span class="code">{#if html != null}{@html html}{:else}{l}{/if}</span></div>
       {/each}
     </div>
   </div>
 </div>
+</div>
 
 <style>
-  .tv { height: 100%; overflow: auto; background: var(--surface); font-size: calc(var(--cs) * 12); }
+  .tvs { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+  .tv { flex: 1; min-height: 0; overflow: auto; background: var(--surface); font-size: calc(var(--cs) * 12); }
   .space { position: relative; }
   .win { position: absolute; top: 0; left: 0; right: 0; }
   .ln { display: grid; grid-template-columns: var(--nw) 1fr; height: var(--lh); line-height: var(--lh); white-space: pre; }

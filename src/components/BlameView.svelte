@@ -4,10 +4,15 @@
   // are in the page, so long files stay fast.
   import { api, type Blame, type BlameHunk } from "../lib/api";
   import { authorHue, basename, fullDate, initials, relTime } from "../lib/format";
+  import { Finder, searchable } from "../lib/find.svelte";
   import { Highlighter, languageFor } from "../lib/highlight";
+  import { revealLine } from "../lib/rows";
   import { app, plainError } from "../lib/state.svelte";
   import { menu } from "../lib/ui.svelte";
+  import FindBar from "./FindBar.svelte";
   import Icon from "./Icon.svelte";
+
+  import { untrack } from "svelte";
 
   let { path, rev = null, onpick }: {
     path: string;
@@ -46,9 +51,18 @@
   const OVERSCAN = 20;
   const first = $derived(Math.max(0, Math.floor(scrollTop / lineH) - OVERSCAN));
   const last = $derived(Math.min(blame?.lines.length ?? 0, Math.ceil((scrollTop + viewH) / lineH) + OVERSCAN));
+  const finder = new Finder({
+    count: () => blame?.lines.length ?? 0,
+    each: (see) => void blame?.lines.every(see),
+    top: () => Math.ceil(scrollTop / lineH),
+    show: (l) => {
+      if (scroller) revealLine(scroller, { y: l * lineH, height: lineH }, { left: scroller.querySelector<HTMLElement>(".who")?.offsetWidth });
+    },
+  });
   $effect(() => {
     const at = blamed;
     if (!at || !scroller) return;
+    untrack(() => finder.moved());
     // Back at a place: as it was. Somewhere new: the line you came from, a
     // third of the way down.
     const top = at.top || (at.line ? Math.max(0, (at.line - 1) * lineH - scroller.clientHeight / 3) : 0);
@@ -124,7 +138,7 @@
   }
 </script>
 
-<div class="bv">
+<div class="bv" use:searchable={finder}>
   {#if error}
     <div class="empty"><div><strong>Nothing to blame</strong>{error}</div></div>
   {:else if !blame}
@@ -153,6 +167,7 @@
     {#if blame.binary}
       <div class="empty"><div><strong>Binary file</strong>There are no lines to blame.</div></div>
     {:else}
+      {#if finder.open}<FindBar {finder} />{/if}
       <div class="blame mono" class:busy={blamed !== here} bind:this={scroller} bind:clientHeight={viewH} onscroll={(e) => (scrollTop = e.currentTarget.scrollTop)}
         style="--lh: {lineH}px; --nw: calc({digits}ch + 20px)">
         <div class="space" style="height: {blame.lines.length * lineH + 40}px; min-width: calc({widest}ch + {digits}ch + 360px)">
@@ -161,7 +176,7 @@
               {@const i = first + n}
               {@const k = hunkOf[i]}
               {@const h = blame.hunks[k]}
-              {@const html = hl?.get(i) ?? null}
+              {@const html = finder.mark(hl?.get(i) ?? null, text, i)}
               <div class="bl" class:start={h && h.start - 1 === i} class:odd={k % 2 === 1} class:dim={only !== null && h?.email !== only}>
                 <span class="who" style:--age="{Math.round(12 + 88 * (ages[k] ?? 0))}%">
                   {#if h && labelled(k, i)}

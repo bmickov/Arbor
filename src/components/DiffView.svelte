@@ -1,12 +1,16 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { api, type DiffLine, type FileDiff, type Selection } from "../lib/api";
+  import { Finder, searchable } from "../lib/find.svelte";
   import { IMAGE_EXT } from "../lib/format";
   import { Highlighter, languageFor } from "../lib/highlight";
   import { markRanges, wordRanges, type Range } from "../lib/worddiff";
   import { showBlanks } from "../lib/blanks";
   import { openInEditor, openLabel } from "../lib/actions";
+  import { revealLine } from "../lib/rows";
   import { app } from "../lib/state.svelte";
   import { dialog, menu, toasts, type MenuItem } from "../lib/ui.svelte";
+  import FindBar from "./FindBar.svelte";
   import Icon from "./Icon.svelte";
   import ImageDiff from "./ImageDiff.svelte";
 
@@ -57,7 +61,10 @@
     selected = new Set();
     anchor = null;
     // Something else starts at the top; a refresh of the same diff stays put.
-    if (about !== lastSubject && scroller) scroller.scrollTo(0, 0);
+    if (about !== lastSubject) {
+      scroller?.scrollTo(0, 0);
+      untrack(() => finder.moved());
+    }
     lastSubject = about;
   });
 
@@ -234,6 +241,7 @@
     let html = hl(h, l);
     const r = sides.words && ln.origin !== " " ? wordsOf(h).get(l) : null;
     if (r) html = markRanges(html, ln.content, r);
+    html = finder.mark(html, ln.content, flat[h] + l);
     return showBlanks(html, ln.content, app.settings.showBlanks);
   }
   function side(h: number, old: boolean): Side {
@@ -329,6 +337,51 @@
     return { rows, y: top[first], pinned };
   });
 
+  // Searching: lines are numbered through all the hunks.
+  const flat = $derived.by(() => {
+    let n = 0;
+    return (diff?.hunks ?? []).map((h) => (n += h.lines.length) - h.lines.length);
+  });
+  /** The rows on screen for a hunk: which lines are in them. */
+  const rowsOf = (h: number) => (splitMode ? (layout?.pairsOf?.[h] ?? pairs(diff!.hunks[h].lines)).map((p) => [p.li, p.ri]) : diff!.hunks[h].lines.map((_, l) => [l, l]));
+  const finder = new Finder({
+    count: () => lineCount,
+    each: (see) => {
+      let i = 0;
+      for (const h of diff?.hunks ?? []) for (const ln of h.lines) if (!see(ln.content, i++)) return;
+    },
+    top: () => {
+      if (!scroller || !diff?.hunks.length) return 0;
+      if (layout?.n) {
+        const r = rowAt(layout.top, layout.n, scrollTop + headH);
+        const h = layout.rowH[r], l = Math.max(0, layout.rowL[r]);
+        const p = layout.pairsOf?.[h]?.[l];
+        return flat[h] + (p ? Math.max(p.li, p.ri) : l);
+      }
+      const from = scroller.getBoundingClientRect().top + headH;
+      const rows = [...scroller.querySelectorAll(splitMode ? "tr" : ".line")];
+      let i = rows.findIndex((r) => r.getBoundingClientRect().bottom > from);
+      for (let h = 0; i >= 0 && h < diff.hunks.length; h++) {
+        const inHunk = rowsOf(h);
+        if (i < inHunk.length) return flat[h] + Math.max(...inHunk[i]);
+        i -= inHunk.length;
+      }
+      return lineCount;
+    },
+    show: (line) => {
+      if (!scroller || !diff) return;
+      if (layout) {
+        let h = flat.length - 1;
+        while (h > 0 && flat[h] > line) h--;
+        const l = line - flat[h];
+        const head = layout.rowH.indexOf(h);
+        const row = head + 1 + (layout.pairsOf ? layout.pairsOf[h].findIndex((p) => p.li === l || p.ri === l) : l);
+        return void revealLine(scroller, { y: layout.top[row], height: lineH }, { top: headH });
+      }
+      revealLine(scroller, undefined, { top: headH });
+    },
+  });
+
   // Image previews.
   let images = $state<{ old: string | null; new: string | null } | null>(null);
   $effect(() => {
@@ -417,7 +470,8 @@
 {/snippet}
 
 <svelte:window onkeydown={keys} />
-<div class="wrap">
+<div class="wrap" use:searchable={finder}>
+{#if finder.open && diff?.hunks.length}<FindBar {finder} />{/if}
 <div class="diff mono" class:interactive={mode !== "readonly"} class:v={virtual}
   style="--lh: {lineH}px; --hh: {headH}px; --nwo: {gutterOld}; --nwn: {gutterNew}"
   bind:this={scroller} bind:clientHeight={viewH} onscroll={(e) => (scrollTop = e.currentTarget.scrollTop)}>
@@ -509,8 +563,8 @@
 </div>
 
 <style>
-  .wrap { position: relative; height: 100%; container: diff / inline-size; }
-  .diff { position: relative; height: 100%; overflow: auto; background: var(--surface); font-size: calc(var(--cs) * 12); line-height: 1.6; }
+  .wrap { position: relative; display: flex; flex-direction: column; height: 100%; container: diff / inline-size; }
+  .diff { position: relative; flex: 1; min-height: 0; overflow: auto; background: var(--surface); font-size: calc(var(--cs) * 12); line-height: 1.6; }
   .hunk-head {
     position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 10px;
     padding: 4px 8px 4px 12px; background: var(--surface-2); border-block: 1px solid var(--line-soft);

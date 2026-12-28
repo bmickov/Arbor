@@ -6,6 +6,7 @@ import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { api } from "./api";
 import { IS_MAC, IS_WINDOWS, keyParts, keysFrom } from "./platform";
 import * as act from "./actions";
+import { finding } from "./find.svelte";
 import { library } from "./library.svelte";
 import { nav } from "./nav.svelte";
 import { app, ZOOM_LEVELS, type View } from "./state.svelte";
@@ -92,6 +93,11 @@ export const COMMANDS: Command[] = [
   { id: "view.stashes", label: "Show stashes", group: "Views", keys: ["Ctrl+3"], repo: true, inInputs: true, run: () => view("stashes") },
   { id: "view.review", label: "Show Branches Review", group: "Views", keys: ["Ctrl+4"], repo: true, inInputs: true, run: () => view("review") },
   { id: "view.reflog", label: "Show the reflog (recover lost commits)", group: "Views", keys: ["Ctrl+5"], repo: true, inInputs: true, run: () => view("reflog") },
+  { id: "find", label: "Find in the diff or file shown", group: "Views", keys: ["Ctrl+Alt+F"], repo: true, inInputs: true, run: () => {
+    if (!finding.any()) toasts.push("info", "Open a file or its changes first.");
+  } },
+  { id: "find.next", label: "Next match", group: "Views", keys: ["F3"], repo: true, inInputs: true, run: () => finding.step(1) },
+  { id: "find.prev", label: "Previous match", group: "Views", keys: ["Shift+F3"], repo: true, inInputs: true, run: () => finding.step(-1) },
   { id: "diff.split", label: "Side-by-side diffs in history", group: "Views", keys: ["Ctrl+Shift+D"], repo: true, run: () => {
     app.settings.splitDiff = !app.settings.splitDiff;
     app.saveSettings();
@@ -181,11 +187,12 @@ export const COMMANDS: Command[] = [
     app.view = "compare";
   } },
   { id: "browse", label: "Browse files at the current commit", group: "Branches & history", keys: [], repo: true, run: () => act.browseAt(app.status?.head ?? "HEAD", app.headBranch ?? "HEAD") },
-  { id: "history.search", label: "Find commits (in Changes: files, on the list: repositories)", group: "Branches & history", keys: ["Ctrl+F"], inInputs: true, run: () => {
+  { id: "history.search", label: "Find commits (in Changes: files, on the list: repositories, in a diff you clicked: its text)", group: "Branches & history", keys: ["Ctrl+F"], inInputs: true, run: () => {
     if (!app.repo) {
       app.focusRepoFilter = Date.now();
       return;
     }
+    if (finding.here()) return;
     if (app.view === "changes" && !app.fileHistoryPath) {
       app.focusFilter = Date.now();
       return;

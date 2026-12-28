@@ -88,11 +88,12 @@ const ESC: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"
 export const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ESC[c]);
 
 /**
- * Wrap the characters in `ranges` with <mark class="wd">. `html` is the
+ * Wrap the characters in `ranges` with <mark> (class "wd", changed words, or
+ * another). `html` is the
  * line's highlighted HTML (tags plus escaped text) or null for plain text.
  * Marks are closed at every tag and reopened after it, so nesting stays valid.
  */
-export function markRanges(html: string | null, text: string, ranges: Range[]): string {
+export function markRanges(html: string | null, text: string, ranges: Range[], cls = "wd"): string {
   if (!ranges.length) return html ?? escapeHtml(text);
   const src = html ?? escapeHtml(text);
   let out = "";
@@ -121,7 +122,7 @@ export function markRanges(html: string | null, text: string, ranges: Range[]): 
     }
     const want = inRange(pos);
     if (want && !open) {
-      out += '<mark class="wd">';
+      out += `<mark class="${cls}">`;
       open = true;
     } else if (!want && open) {
       out += "</mark>";

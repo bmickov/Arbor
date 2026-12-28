@@ -364,6 +364,9 @@ Click a group to expand it.
 - Commit details with per-file diffs, unified or side by side, and image previews
 - **Changed words** are highlighted inside changed lines, so a one-character
   edit in a long line is easy to spot
+- **Find in a diff or a file**: click in it and press Ctrl+F, or Ctrl+Alt+F (or
+  the magnifier above it) from anywhere; Enter and F3 go through the matches.
+  In blame and the file browser too, and in diffs of any size
 - **Image diffs**: side by side, a swipe slider, onion skin (fade between
   them) or the pixel difference, with the image sizes
 - Changed files as a **folder tree** or a flat list (the folder button above
@@ -691,7 +694,9 @@ On macOS, Ctrl in the table below is ⌘ (Command), Alt is ⌥ and Shift is ⇧.
 | Ctrl+P | Switch branch (type to filter, or to create a new one) |
 | Ctrl+B | New branch |
 | Ctrl+Shift+M | Merge a branch into the current one |
-| Ctrl+F | Search history (in Changes: filter the files; on the repository list: filter it) |
+| Ctrl+F | Search history (in Changes: filter the files; on the repository list: filter it; in a diff or file you clicked: find in it) |
+| Ctrl+Alt+F | Find in the diff or file on screen |
+| F3 / Shift+F3 | Next / previous match |
 | Ctrl+Shift+C | Copy the selected commit's ID |
 | Ctrl+Enter | Commit |
 | Ctrl+Shift+Enter | Commit and push |
