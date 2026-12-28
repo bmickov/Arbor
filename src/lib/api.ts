@@ -149,7 +149,7 @@ export interface Tag { name: string; oid: string; annotated: boolean; message: s
 export interface Refs { local: LocalBranch[]; remotes: Remote[]; tags: Tag[] }
 
 export interface StashEntry { index: number; oid: string; message: string; branch: string | null; time: number; hasUntracked: boolean }
-export interface UndoEntry { label: string; time: number; action: { kind: string } }
+export interface UndoEntry { label: string; time: number }
 export interface WorktreeInfo {
   name: string | null;
   path: string;
@@ -485,7 +485,11 @@ export const api = {
   stashBranch: (repo: string, oid: string, name: string) => call<void>("stash_branch", { repo, oid, name }),
 
   undo: (repo: string) => call<string>("undo", { repo }),
+  redo: (repo: string) => call<string>("redo", { repo }),
+  /** Newest first. */
   undoList: (repo: string) => call<UndoEntry[]>("undo_list", { repo }),
+  /** What Undo and Redo would do now. */
+  undoTop: (repo: string) => call<[undo: UndoEntry | null, redo: UndoEntry | null]>("undo_top", { repo }),
 
   /** What the command line asked to show, once. */
   startupRequest: () => call<OpenRequest | null>("startup_request"),

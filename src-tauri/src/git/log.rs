@@ -153,10 +153,10 @@ impl<'a> Lanes<'a> {
                 }
             }
         }
-        for j in 0..self.lanes.len() {
+        for (j, lane) in self.lanes.iter().enumerate() {
             if j != col {
-                if let Some((_, c)) = self.lanes[j] {
-                    segs.push([j as u16, j as u16, 0, c]);
+                if let Some((_, c)) = lane {
+                    segs.push([j as u16, j as u16, 0, *c]);
                 }
             }
         }

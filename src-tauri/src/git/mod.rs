@@ -267,6 +267,17 @@ pub fn slashes(p: &std::path::Path) -> String {
     if cfg!(windows) { s.replace('\\', "/") } else { s.into_owned() }
 }
 
+/// Remove the folders that taking away the file `full` left empty.
+pub fn remove_empty_folders(root: &std::path::Path, full: &std::path::Path) {
+    let mut dir = full.parent();
+    while let Some(d) = dir {
+        if d == root || !d.starts_with(root) || std::fs::remove_dir(d).is_err() {
+            break;
+        }
+        dir = d.parent();
+    }
+}
+
 /// The file at `path` in a tree; None when there's nothing, or a folder.
 pub fn file_in<'t>(tree: &'t git2::Tree, path: &std::path::Path) -> Option<git2::TreeEntry<'t>> {
     tree.get_path(path).ok().filter(|e| e.kind() != Some(git2::ObjectType::Tree))

@@ -470,7 +470,7 @@ pub fn pull_from(repo_path: &str, from: Option<&str>, rebase: bool, autostash: b
     if stashed {
         super::stash::save(repo_path, Some(&format!("Changes stashed to pull {source}")), false, false, true)?;
     }
-    let journal = undo::load(&repo).len();
+    let journal = undo::newest(&repo);
     let integrated = (|| -> Result<(String, Vec<String>)> {
         if analysis.is_fast_forward() {
             advance_head(&repo, up_oid, &format!("pull: fast-forward to {source}"))?;
@@ -489,7 +489,7 @@ pub fn pull_from(repo_path: &str, from: Option<&str>, rebase: bool, autostash: b
         Ok(r) => {
             // Undo shows it as the pull it was, not the merge or rebase inside.
             let how = if r.0 == "rebased" { " with rebase" } else { "" };
-            undo::relabel_newest(&repo, journal, format!("Pull {source} into {branch}{how}"));
+            undo::relabel_newest(&repo, &journal, format!("Pull {source} into {branch}{how}"));
             r
         }
         Err(e) => {

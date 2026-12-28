@@ -5,6 +5,9 @@
 //! survives restarts. Undo only runs when what the operation touched still
 //! looks the way it left it; otherwise it refuses rather than guess, or
 //! throw away work done since (in an editor or a terminal, say).
+//!
+//! What was undone can be done again until something else is done. How is
+//! worked out while undoing (see `reverse`), and kept in `redo.json`.
 
 use super::{err, hard_reset_to, oid, Error, Result};
 use git2::{Oid, Repository, ResetType};
@@ -40,7 +43,14 @@ pub enum Action {
         branch: Option<String>,
     },
     Checkout { previous: String, expect: String },
-    RecreateBranch { name: String, oid: String, upstream: Option<String> },
+    RecreateBranch {
+        name: String,
+        oid: String,
+        upstream: Option<String>,
+        /// All its settings ("rebase", "arborparent"…), which went with it.
+        #[serde(default)]
+        config: Vec<(String, String)>,
+    },
     DeleteBranch { name: String, expect: String },
     RenameBranch { from: String, to: String },
     RecreateTag { name: String, target: String },
@@ -57,6 +67,9 @@ pub enum Action {
         #[serde(default)]
         expect: Option<String>,
     },
+    /// Take a stash entry off the list, leaving the files as they are
+    /// (part of redoing a "pop" or "delete").
+    DropStash { oid: String },
     /// Re-apply and drop the newest stash (reverses "stash changes").
     PopStash { expect: String },
     /// Discard everything in the working tree (reverses an apply onto a clean tree).
@@ -122,6 +135,43 @@ fn save(repo: &Repository, entries: &[Entry]) -> Result<()> {
     super::write_whole(&journal_path(repo), serde_json::to_string_pretty(entries)?.as_bytes())
 }
 
+fn redo_path(repo: &Repository) -> PathBuf {
+    repo.path().join("arbor").join("redo.json")
+}
+
+/// Something undone, and how to do it again.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Undone {
+    /// Its undo entry, which goes back on the undo list.
+    entry: Entry,
+    again: Action,
+    /// What undoing it left behind (see `standing`).
+    from: String,
+}
+
+fn load_undone(repo: &Repository) -> Vec<Undone> {
+    std::fs::read_to_string(redo_path(repo)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+fn save_undone(repo: &Repository, undone: &[Undone]) {
+    let path = redo_path(repo);
+    let saved = match undone {
+        [] if !path.exists() => return,
+        [] => std::fs::remove_file(&path).is_ok(),
+        some => serde_json::to_string(some).is_ok_and(|s| super::write_whole(&path, s.as_bytes()).is_ok()),
+    };
+    // An old list would redo the wrong thing.
+    if !saved {
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+/// Where HEAD is and what's staged, as a short text to compare later.
+fn standing(repo: &Repository) -> String {
+    let head = super::head_oid(repo).map(|o| o.to_string()).unwrap_or_default();
+    format!("{} {head} {}", super::branches::head_target(repo), index_tree(repo).unwrap_or_else(|| "conflicts".into()))
+}
+
 pub fn record(repo: &Repository, label: impl Into<String>, action: Action) {
     let mut entries = load(repo);
     entries.push(Entry { label: label.into(), time: chrono::Utc::now().timestamp(), action });
@@ -131,6 +181,8 @@ pub fn record(repo: &Repository, label: impl Into<String>, action: Action) {
     }
     // Failing to write the journal must never fail the operation itself.
     let _ = save(repo, &entries);
+    // What was undone before belongs to a course not taken any more.
+    save_undone(repo, &[]);
 }
 
 /// Take back the newest entry: what it recorded didn't last.
@@ -140,16 +192,22 @@ pub fn forget_newest(repo: &Repository) {
     let _ = save(repo, &entries);
 }
 
-/// Rename the newest entry, if one was recorded since the journal held
-/// `before` entries (an operation built on another, like a pull on a merge,
-/// shows under its own name).
-pub fn relabel_newest(repo: &Repository, before: usize, label: impl Into<String>) {
+/// The newest entry, to compare later.
+pub fn newest(repo: &Repository) -> Option<String> {
+    load(repo).last().and_then(|e| serde_json::to_string(e).ok())
+}
+
+/// Rename the newest entry, if one was recorded since `before` was the
+/// newest (an operation built on another, like a pull on a merge, shows
+/// under its own name).
+pub fn relabel_newest(repo: &Repository, before: &Option<String>, label: impl Into<String>) {
+    if newest(repo) == *before {
+        return;
+    }
     let mut entries = load(repo);
-    if entries.len() > before {
-        if let Some(last) = entries.last_mut() {
-            last.label = label.into();
-            let _ = save(repo, &entries);
-        }
+    if let Some(last) = entries.last_mut() {
+        last.label = label.into();
+        let _ = save(repo, &entries);
     }
 }
 
@@ -288,6 +346,7 @@ fn put_back(repo: &Repository, root: &std::path::Path, f: &SavedFile) -> Result<
     let Some(b) = &f.blob else {
         if there.is_some_and(|m| !m.is_dir()) {
             std::fs::remove_file(&full)?;
+            super::remove_empty_folders(root, &full);
         }
         return Ok(());
     };
@@ -332,9 +391,214 @@ pub fn undo(repo_path: &str) -> Result<String> {
     let Some(entry) = entries.pop() else {
         return err("Nothing to undo.");
     };
-    apply(&repo, &entry.action)?;
+    let again = reverse(&repo, &entry.action)?;
     save(&repo, &entries)?;
+    let mut undone = vec![];
+    if let Some(again) = again {
+        undone = load_undone(&repo);
+        undone.push(Undone { entry: entry.clone(), again, from: standing(&repo) });
+    }
+    save_undone(&repo, &undone);
     Ok(entry.label)
+}
+
+/// What `redo` would do again, if it still can.
+pub fn undone(repo_path: &str) -> Result<Option<Entry>> {
+    let repo = super::open(repo_path)?;
+    let Some(last) = load_undone(&repo).pop() else { return Ok(None) };
+    Ok((last.from == standing(&repo)).then_some(last.entry))
+}
+
+/// Do again what was undone last. Returns its label.
+pub fn redo(repo_path: &str) -> Result<String> {
+    let repo = super::open(repo_path)?;
+    super::rebase::require_not_paused(&repo)?;
+    let mut undone = load_undone(&repo);
+    let Some(last) = undone.pop() else {
+        return err("Nothing to redo.");
+    };
+    if last.from != standing(&repo) {
+        return err("The repository changed since this was undone, so it can't be redone safely.");
+    }
+    apply(&repo, &last.again)?;
+    let mut entries = load(&repo);
+    entries.push(last.entry.clone());
+    save(&repo, &entries)?;
+    save_undone(&repo, &undone);
+    Ok(last.entry.label)
+}
+
+/// Undo `action`, and work out what would do it again. None for a merge that
+/// stopped on conflicts: doing that again is merging again.
+fn reverse(repo: &Repository, action: &Action) -> Result<Option<Action>> {
+    let some = |v: &str| (!v.is_empty()).then(|| v.to_string());
+    let at_head = || super::head_oid(repo).map(|o| o.to_string()).unwrap_or_default();
+    let again = match action {
+        Action::Batch { actions } => {
+            // Undone last to first, so that's the order to put them in for
+            // a batch that does them first to last.
+            let mut again = Some(vec![]);
+            for a in actions.iter().rev() {
+                let one = reverse(repo, a)?;
+                again = again.zip(one).map(|(mut all, one)| {
+                    all.push(one);
+                    all
+                });
+            }
+            return Ok(again.map(|actions| Action::Batch { actions }));
+        }
+        // These change files in ways only a look at them tells.
+        Action::RestoreStash { oid: id, reset_worktree, .. } => {
+            let list = Action::DropStash { oid: id.clone() };
+            if !reset_worktree {
+                apply(repo, action)?;
+                return Ok(Some(list));
+            }
+            return with_files(repo, action, Some(list), changed_paths(repo)?);
+        }
+        Action::PopStash { expect } => {
+            let message = super::stash::message_of(repo, expect);
+            let list = message.map(|message| Action::RestoreStash { oid: expect.clone(), message, reset_worktree: false, expect: None });
+            return with_files(repo, action, list, super::stash::paths_in(repo, oid(expect)?)?);
+        }
+        Action::ResetWorktree { .. } => return with_files(repo, action, None, changed_paths(repo)?),
+        Action::RestoreFiles { files } => {
+            let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
+            let mut now = save_files(repo, &paths)?;
+            apply(repo, action)?;
+            note_after(repo, &mut now);
+            return Ok(Some(Action::RestoreFiles { files: now }));
+        }
+        Action::Checkout { .. } => {
+            let from = super::branches::head_target(repo);
+            apply(repo, action)?;
+            return Ok(Some(Action::Checkout { previous: from, expect: at_head() }));
+        }
+        Action::RestoreIndex { tree, after, head } => after.as_ref().map(|a| Action::RestoreIndex { tree: a.clone(), after: Some(tree.clone()), head: head.clone() }),
+        Action::ResetHead { oid: to, mode, expect, branch } => Some(Action::ResetHead {
+            oid: some(expect),
+            mode: if to.is_none() { "soft".into() } else { mode.clone() },
+            expect: to.clone().unwrap_or_default(),
+            branch: branch.clone(),
+        }),
+        Action::RecreateBranch { name, oid, .. } => Some(Action::DeleteBranch { name: name.clone(), expect: oid.clone() }),
+        Action::DeleteBranch { name, .. } => Some(super::branches::branch_as_it_is(repo, name)?),
+        Action::RenameBranch { from, to } => Some(Action::RenameBranch { from: to.clone(), to: from.clone() }),
+        Action::RecreateTag { name, .. } => Some(Action::DeleteTag { name: name.clone() }),
+        Action::DeleteTag { name } => {
+            let target = repo.find_reference(&format!("refs/tags/{name}"))?.target();
+            target.map(|t| Action::RecreateTag { name: name.clone(), target: t.to_string() })
+        }
+        Action::RemoveRemote { name } => Some(super::branches::remote_as_it_is(repo, name)?),
+        Action::RecreateRemote { name, .. } => Some(Action::RemoveRemote { name: name.clone() }),
+        Action::SetUpstream { branch, .. } => {
+            let now = repo.find_branch(branch, git2::BranchType::Local)?.upstream().ok().and_then(|u| u.name().ok().flatten().map(str::to_string));
+            Some(Action::SetUpstream { branch: branch.clone(), previous: now })
+        }
+        Action::AbortMerge { .. } | Action::DropStash { .. } => None,
+    };
+    apply(repo, action)?;
+    Ok(again)
+}
+
+/// Run `action`, which changes the files `paths` and the index. Again is
+/// putting those back as they were, and `list` for the stash list.
+fn with_files(repo: &Repository, action: &Action, list: Option<Action>, paths: Vec<String>) -> Result<Option<Action>> {
+    let before = Before::of(repo, &paths)?;
+    apply(repo, action)?;
+    if index_tree(repo).is_none() {
+        return Ok(None);
+    }
+    Ok(before.back(repo, list))
+}
+
+/// Some files and the index as they are, before something changes them.
+pub struct Before {
+    files: Vec<SavedFile>,
+    staged: Option<String>,
+}
+
+impl Before {
+    pub fn of(repo: &Repository, paths: &[String]) -> Result<Before> {
+        Ok(Before { files: save_files(repo, paths)?, staged: index_tree(repo) })
+    }
+
+    /// What puts them back as they were, from how they are now; `list` does
+    /// the same for the stash list. None when the index had conflicts.
+    pub fn back(self, repo: &Repository, list: Option<Action>) -> Option<Action> {
+        let mut files = self.files;
+        note_after(repo, &mut files);
+        let head = super::head_oid(repo).map(|o| o.to_string());
+        let index = Action::RestoreIndex { tree: self.staged?, after: index_tree(repo), head };
+        // (Run last to first: the files first, as they're what can refuse.)
+        Some(Action::Batch { actions: list.into_iter().chain([index, Action::RestoreFiles { files }]).collect() })
+    }
+}
+
+/// What a hard reset to `target` throws away: changes that aren't committed,
+/// and files not in git where `target` has one.
+pub fn before_hard_reset(repo: &Repository, target: Oid) -> Result<Before> {
+    let mut o = git2::StatusOptions::new();
+    o.include_untracked(false).include_ignored(false);
+    let mut paths: Vec<String> = repo.statuses(Some(&mut o))?.iter().filter_map(|e| e.path().ok().map(str::to_string)).collect();
+    let (index, to) = (repo.index()?, repo.find_commit(target)?.tree()?);
+    let head = super::head_oid(repo).and_then(|h| repo.find_commit(h).ok()?.tree().ok());
+    for d in repo.diff_tree_to_tree(head.as_ref(), Some(&to), None)?.deltas() {
+        let Some(p) = d.new_file().path() else { continue };
+        if index.get_path(p, 0).is_none() && super::file_in(&to, p).is_some() {
+            paths.push(super::slashes(p));
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    let mut before = Before::of(repo, &paths)?;
+    // (Nothing there: nothing lost, and going back removes the target's.)
+    before.files.retain(|f| f.blob.is_some() || head.as_ref().is_some_and(|h| super::file_in(h, std::path::Path::new(&f.path)).is_some()));
+    Ok(before)
+}
+
+/// Record a hard reset from `head`, with what it threw away.
+pub fn record_hard_reset(repo: &Repository, label: impl Into<String>, head: Option<Oid>, lost: Before) {
+    let now = super::head_oid(repo);
+    let tree = head.and_then(|h| repo.find_commit(h).ok()?.tree().ok());
+    let (Some(from), Some(to), Some(tree), Some(staged)) = (head, now, tree, lost.staged) else {
+        return record_head_move(repo, label, head, "hard");
+    };
+    if lost.files.is_empty() && staged == tree.id().to_string() {
+        return record_head_move(repo, label, head, "hard");
+    }
+    let mut files = lost.files;
+    note_after(repo, &mut files);
+    let mut actions = vec![Action::RestoreIndex { tree: staged, after: Some(tree.id().to_string()), head: Some(from.to_string()) }];
+    let moved = from != to;
+    if moved {
+        // They're put back after going back to `head`, which leaves its own
+        // files there (it refuses when those have changed since).
+        for f in &mut files {
+            f.after = super::file_in(&tree, std::path::Path::new(&f.path)).is_none().then(|| "none".into());
+        }
+    }
+    actions.push(Action::RestoreFiles { files });
+    if moved {
+        actions.push(Action::ResetHead { oid: Some(from.to_string()), mode: "hard".into(), expect: to.to_string(), branch: super::head_branch(repo) });
+    }
+    // Run last to first.
+    record(repo, label, Action::Batch { actions });
+}
+
+/// Files that differ from HEAD, untracked ones too.
+fn changed_paths(repo: &Repository) -> Result<Vec<String>> {
+    let mut o = git2::StatusOptions::new();
+    o.include_untracked(true).recurse_untracked_dirs(true).include_ignored(false);
+    let found = repo.statuses(Some(&mut o))?;
+    Ok(found.iter().filter_map(|e| e.path().ok().map(str::to_string)).filter(|p| !p.ends_with('/')).collect())
+}
+
+fn note_after(repo: &Repository, files: &mut [SavedFile]) {
+    let Some(root) = repo.workdir() else { return };
+    for f in files {
+        f.after = super::in_workdir(root, &f.path).ok().map(|p| fingerprint(&p));
+    }
 }
 
 fn check_head(repo: &Repository, expect: &str) -> Result<()> {
@@ -433,11 +697,15 @@ fn apply(repo: &Repository, action: &Action) -> Result<()> {
             check_head(repo, expect)?;
             super::branches::checkout_target(repo, previous)?;
         }
-        Action::RecreateBranch { name, oid: o, upstream } => {
+        Action::RecreateBranch { name, oid: o, upstream, config } => {
             let c = repo.find_commit(oid(o)?)?;
             let mut b = repo.branch(name, &c, false)?;
             if let Some(u) = upstream {
                 let _ = b.set_upstream(Some(u));
+            }
+            let mut local = repo.config()?.open_level(git2::ConfigLevel::Local)?;
+            for (k, v) in config {
+                local.set_str(&format!("branch.{name}.{k}"), v)?;
             }
         }
         Action::DeleteBranch { name, expect } => {
@@ -476,7 +744,9 @@ fn apply(repo: &Repository, action: &Action) -> Result<()> {
                     if edited.len() == 1 { "its" } else { "their" }
                 ));
             }
-            for f in files {
+            // Those that go first: one can be in a folder where a file was.
+            let (put, gone): (Vec<_>, Vec<_>) = files.iter().partition(|f| f.blob.is_some());
+            for f in gone.into_iter().chain(put) {
                 put_back(repo, root, f)?;
             }
         }
@@ -487,6 +757,7 @@ fn apply(repo: &Repository, action: &Action) -> Result<()> {
             }
             super::stash::restore_entry(repo, oid(o)?, message)?;
         }
+        Action::DropStash { oid: o } => super::stash::forget(repo, oid(o)?)?,
         Action::PopStash { expect } => {
             let top = super::stash::top_oid(repo)?;
             if top.map(|o| o.to_string()).as_deref() != Some(expect.as_str()) {

@@ -1166,7 +1166,7 @@ export async function resetTo(c: Pick<CommitRow, "oid" | "short">) {
   });
   const mode = r.button === "confirm" ? "mixed" : r.button === "soft" ? "soft" : r.button === "hard" ? "hard" : null;
   if (!mode) return;
-  if (mode === "hard" && !(await dialog.confirm("Discard all changes?", "Uncommitted changes in your working copy are lost too, and only the branch move can be undone.", "Discard", true))) return;
+  if (mode === "hard" && !(await dialog.confirm("Discard all changes?", "Uncommitted changes in your working copy go too. Undo brings everything back.", "Discard", true))) return;
   await app.act("Resetting", () => api.reset(P(), c.oid, mode), { success: `Reset to ${c.short}.` });
 }
 
@@ -1728,14 +1728,16 @@ export async function undoMenu(e: MouseEvent) {
   if (items) menu.fromEvent(e, items, "Undo history");
 }
 
-/** The undo history as menu items (newest first), or null when there's nothing to undo. */
+/** What can be redone, then the undo history (newest first), as menu items; null when there's neither. */
 export async function undoItems(): Promise<MenuItem[] | null> {
   const list = await api.undoList(P()).catch(() => []); // newest first
-  if (!list.length) {
+  const redo: MenuItem[] = app.redoTop ? [{ label: `Redo “${app.redoTop.label}”`, hint: "Ctrl+Shift+Z", action: () => app.redo() }] : [];
+  if (!list.length && !redo.length) {
     toasts.push("info", "Nothing to undo.");
     return null;
   }
-  return list.slice(0, 20).map((u, i) => ({
+  if (list.length && redo.length) redo.push({ separator: true });
+  return redo.concat(list.slice(0, 20).map((u, i) => ({
     label: u.label,
     hint: relTime(u.time),
     action: async () => {
@@ -1745,7 +1747,7 @@ export async function undoItems(): Promise<MenuItem[] | null> {
         await app.undo();
       }
     },
-  }));
+  })));
 }
 
 // ------------------------------------------------------------------ editor

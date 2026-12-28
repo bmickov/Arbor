@@ -35,7 +35,8 @@ fournova and contains none of their code or artwork.
 - **Stage exactly what you mean.** Whole files, single hunks or individual
   lines: click, shift-click or drag across a diff, then stage or discard.
 - **Undo almost anything.** Commits, merges, rebases, resets, discards (even of
-  new files), branch and stash operations: Ctrl+Z puts them back.
+  new files), branch and stash operations: Ctrl+Z puts them back, and
+  Ctrl+Shift+Z does them again.
 - **Drag and drop.** Drop a branch on another to merge or rebase, on a remote to
   push; drag commits to reorder them or onto your branch to cherry-pick.
 - **Conflicts without fear.** Each conflict side by side, mine against theirs,
@@ -598,6 +599,9 @@ Click a group to expand it.
 - Ctrl+Z undoes commits, amends, staging, discards (even of untracked files),
   merges, rebases, history rewrites, cherry-picks, reverts, resets, checkouts,
   branch and tag creation, deletion and renames, stash operations, and remote changes
+- Undoing a hard reset brings back the uncommitted changes it threw away, too
+- **Redo** with Ctrl+Shift+Z (or Ctrl+Y) does again what you undid, one step at a
+  time, until you do something else
 - **Undo history**: the ▾ beside Undo (or right-click it) to see recent
   operations and undo back to any of them in one go
 - The last 100 operations are kept in `.git/arbor/undo.json`, so they can
@@ -696,6 +700,7 @@ On macOS, Ctrl in the table below is ⌘ (Command), Alt is ⌥ and Shift is ⇧.
 | Ctrl+Shift+L | Pull from another branch… |
 | Ctrl+Shift+Y | Sync (pull, then push) |
 | Ctrl+Z | Undo the last operation |
+| Ctrl+Shift+Z, Ctrl+Y | Redo what was undone |
 | Ctrl+R, F5 | Refresh |
 | Ctrl+= / Ctrl+- / Ctrl+0 | Zoom in / zoom out / actual size |
 | Ctrl+Alt+= / Ctrl+Alt+- | Larger / smaller code text |

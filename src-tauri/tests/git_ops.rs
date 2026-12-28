@@ -3335,15 +3335,18 @@ fn undo_refuses_to_overwrite_later_work() {
     git::undo::undo(&r.path).unwrap();
     assert_eq!(r.read("a.txt"), "a, first try\n");
 
-    // A stash applied, then more work on top: undoing would clear all of it.
+    // A stash applied, then more work on the same file, and on another.
     git::stash::save(&r.path, Some("wip"), true, false, false).unwrap();
     git::stash::apply(&r.path, 0).unwrap();
     r.write("notes.txt", "written since\n");
+    r.write("a.txt", "a, third try\n");
     assert!(git::undo::undo(&r.path).is_err());
-    assert_eq!(r.read("notes.txt"), "written since\n");
-    std::fs::remove_file(Path::new(&r.path).join("notes.txt")).unwrap();
+    assert_eq!(r.read("a.txt"), "a, third try\n");
+    r.write("a.txt", "a, first try\n");
     git::undo::undo(&r.path).unwrap();
     assert_eq!(r.read("a.txt"), "a\n");
+    assert_eq!(r.read("notes.txt"), "written since\n");
+    std::fs::remove_file(Path::new(&r.path).join("notes.txt")).unwrap();
 
     // Undoing "Stage a.txt" leaves b.txt, staged in a terminal, as it is…
     r.write("a.txt", "a2\n");
@@ -4578,4 +4581,326 @@ fn untracked_files_are_safe_from_picks_and_rebases() {
     assert_eq!(git::rebase::continue_rebase(&r.path).unwrap().result, "rebased");
     assert_eq!((r.read("later.txt").as_str(), r.read("kept.txt").as_str(), r.read("a.txt").as_str()), ("topic\n", "mine\n", "topic\n"));
     assert_eq!(r.subjects()[..3], ["adds later", "changes a", "without b"]);
+}
+
+/// Everything about a repository that undoing and redoing bring back.
+fn everything(r: &Repo) -> String {
+    let mut all = r.read(".git/HEAD");
+    for args in [&["for-each-ref", "--format=%(refname) %(objectname) %(symref)"][..], &["ls-files", "-s"], &["status", "--porcelain", "-uall"]] {
+        all += &format!("== {}\n{}", args[0], r.git(args));
+    }
+    // The stash list, without when each was put in it.
+    let stashes = std::fs::read_to_string(Path::new(&r.path).join(".git/logs/refs/stash")).unwrap_or_default();
+    all.extend(stashes.lines().map(|l| format!("{} {}\n", &l[41..81], l.split_once('\t').map_or("", |(_, m)| m))));
+    // Settings, in whatever order their sections are.
+    let mut config: Vec<String> = vec![];
+    for l in r.read(".git/config").lines() {
+        match l.starts_with('[') {
+            true => config.push(l.into()),
+            false => *config.last_mut().unwrap() += l,
+        }
+    }
+    // (A heading with nothing under it is no setting.)
+    config.retain(|c| c.contains(" = "));
+    config.sort();
+    all += &config.join("\n");
+    for f in r.git(&["ls-files", "-co", "--exclude-standard", "-z"]).split('\0').filter(|f| !f.is_empty()) {
+        let p = Path::new(&r.path).join(f);
+        let what = match p.symlink_metadata() {
+            Ok(m) if m.file_type().is_symlink() => format!("link to {:?}", std::fs::read_link(&p).unwrap()),
+            Ok(_) => {
+                #[cfg(unix)]
+                let mode = std::os::unix::fs::PermissionsExt::mode(&p.metadata().unwrap().permissions()) & 0o111;
+                #[cfg(not(unix))]
+                let mode = 0;
+                format!("{mode:o} {:?}", String::from_utf8_lossy(&std::fs::read(&p).unwrap()))
+            }
+            Err(_) => "gone".into(),
+        };
+        all += &format!("\n{f}: {what}");
+    }
+    all
+}
+
+#[test]
+fn everything_undone_can_be_redone() {
+    type Op = Box<dyn Fn(&Repo)>;
+    /// main: a, b, c and one commit on top; "topic" with a commit of its own;
+    /// a remote with "topic", a tag, two stashes, and changes to files.
+    fn fixture(dirty: bool) -> (Repo, tempfile::TempDir) {
+        let r = Repo::new();
+        r.write("a.txt", &lines(20));
+        r.write("b.txt", "b\n");
+        r.write("dir/c [x].txt", "c\n");
+        r.write("gone.txt", "soon\n");
+        r.commit_all("one");
+        r.git(&["checkout", "-q", "-b", "topic"]);
+        r.write("topic.txt", "topic\n");
+        r.commit_all("topic");
+        r.git(&["checkout", "-q", "main"]);
+        r.write("b.txt", "b2\n");
+        r.commit_all("two");
+        r.git(&["tag", "-a", "v1", "-m", "first"]);
+        let remote = tempfile::tempdir().unwrap();
+        Command::new("git").args(["init", "-q", "--bare"]).arg(remote.path()).status().unwrap();
+        r.git(&["remote", "add", "origin", remote.path().to_str().unwrap()]);
+        r.git(&["push", "-q", "-u", "origin", "topic"]);
+        r.git(&["config", "branch.topic.description", "with \"quotes\" and \\"]);
+        r.git(&["branch", "other", "main"]);
+        git::stack::set_parent(&r.path, "topic", Some("other")).unwrap();
+        for n in ["first", "second"] {
+            r.write("b.txt", &format!("{n}\n"));
+            r.write(&format!("{n} new.txt"), n);
+            git::stash::save(&r.path, Some(n), true, false, true).unwrap();
+        }
+        if dirty {
+            r.write("a.txt", &lines(20).replace("line 3\n", "line three\n").replace("line 18\n", ""));
+            r.write("staged.txt", "staged\n");
+            r.git(&["add", "staged.txt"]);
+            r.write("new/deep.txt", "not in git\n");
+            std::fs::remove_file(Path::new(&r.path).join("gone.txt")).unwrap();
+        }
+        (r, remote)
+    }
+    fn strings(p: &[&str]) -> Vec<String> {
+        p.iter().map(|s| s.to_string()).collect()
+    }
+    fn head(r: &Repo, rev: &str) -> String {
+        r.git(&["rev-parse", rev]).trim().to_string()
+    }
+    // What to do, whether it starts with changes, and doing it.
+    let ops: Vec<(&str, bool, Op)> = vec![
+        ("stage a file", true, Box::new(|r| git::patch::stage_files(&r.path, &strings(&["a.txt"])).unwrap())),
+        ("stage all", true, Box::new(|r| git::patch::stage_all(&r.path).unwrap())),
+        ("unstage", true, Box::new(|r| git::patch::unstage_files(&r.path, &strings(&["staged.txt"])).unwrap())),
+        ("discard", true, Box::new(|r| git::patch::discard_files(&r.path, &strings(&["a.txt", "new/deep.txt", "gone.txt"])).unwrap())),
+        ("ignore", true, Box::new(|r| assert!(git::files::ignore(&r.path, "*.log").unwrap()))),
+        ("restore a file", false, Box::new(|r| git::files::restore_file(&r.path, "HEAD~1", "b.txt").unwrap())),
+        ("commit", true, Box::new(|r| drop(git::commit::commit(&r.path, "three", false, true).unwrap()))),
+        ("amend", true, Box::new(|r| drop(git::commit::commit(&r.path, "two, better", true, true).unwrap()))),
+        ("cherry-pick", false, Box::new(|r| drop(git::commit::cherry_pick(&r.path, &head(r, "topic")).unwrap()))),
+        ("revert", false, Box::new(|r| drop(git::commit::revert(&r.path, &head(r, "main")).unwrap()))),
+        ("reset hard", false, Box::new(|r| git::commit::reset(&r.path, &head(r, "main~1"), "hard").unwrap())),
+        ("reset hard, with changes", true, Box::new(|r| git::commit::reset(&r.path, &head(r, "main~1"), "hard").unwrap())),
+        ("reset hard to where it is", true, Box::new(|r| git::commit::reset(&r.path, &head(r, "HEAD"), "hard").unwrap())),
+        ("reset mixed", true, Box::new(|r| git::commit::reset(&r.path, &head(r, "main~1"), "mixed").unwrap())),
+        ("reset soft", true, Box::new(|r| git::commit::reset(&r.path, &head(r, "main~1"), "soft").unwrap())),
+        ("merge", false, Box::new(|r| drop(git::merge::merge(&r.path, "topic", true).unwrap()))),
+        ("rebase", false, Box::new(|r| drop(git::rebase::rebase(&r.path, "topic").unwrap()))),
+        ("check out", false, Box::new(|r| git::branches::checkout_branch(&r.path, "topic").unwrap())),
+        ("check out a commit", true, Box::new(|r| git::branches::checkout_commit(&r.path, &head(r, "main~1")).unwrap())),
+        ("new branch", true, Box::new(|r| git::branches::create_branch(&r.path, "fresh", None, false).unwrap())),
+        ("delete a branch", true, Box::new(|r| git::branches::delete_branch(&r.path, "topic", true).unwrap())),
+        ("delete branches", true, Box::new(|r| assert_eq!(git::branches::delete_branches(&r.path, &strings(&["topic", "other"]), true).unwrap(), 2))),
+        ("rename", false, Box::new(|r| git::branches::rename_branch(&r.path, "other", "else/where").unwrap())),
+        ("track", false, Box::new(|r| git::branches::set_upstream(&r.path, "main", Some("origin/topic")).unwrap())),
+        ("track nothing", false, Box::new(|r| git::branches::set_upstream(&r.path, "topic", None).unwrap())),
+        ("tag", false, Box::new(|r| git::branches::create_tag(&r.path, "v2", "HEAD", Some("second")).unwrap())),
+        ("delete a tag", false, Box::new(|r| git::branches::delete_tag(&r.path, "v1").unwrap())),
+        ("add a remote", false, Box::new(|r| git::branches::add_remote(&r.path, "fork", "https://example.com/x.git").unwrap())),
+        ("remove a remote", false, Box::new(|r| git::branches::remove_remote(&r.path, "origin").unwrap())),
+        ("stash", true, Box::new(|r| git::stash::save(&r.path, Some("all of it"), true, false, false).unwrap())),
+        ("stash, not new files", true, Box::new(|r| git::stash::save(&r.path, None, false, false, false).unwrap())),
+        ("stash, keep staged", true, Box::new(|r| git::stash::save(&r.path, None, true, true, false).unwrap())),
+        ("stash some", true, Box::new(|r| git::stash::save_paths(&r.path, None, true, false, false, &strings(&["a.txt", "new"])).unwrap())),
+        ("apply a stash", false, Box::new(|r| git::stash::apply(&r.path, 1).unwrap())),
+        ("pop a stash", false, Box::new(|r| git::stash::pop(&r.path, 0, false).unwrap())),
+        ("apply onto changes", true, Box::new(|r| git::stash::apply(&r.path, 0).unwrap())),
+        ("pop onto changes", true, Box::new(|r| git::stash::pop(&r.path, 0, false).unwrap())),
+        ("drop a stash", false, Box::new(|r| git::stash::drop(&r.path, 0).unwrap())),
+        ("drop stashes", false, Box::new(|r| {
+            let all = git::stash::list(&r.path).unwrap().into_iter().map(|s| s.oid).collect::<Vec<_>>();
+            git::stash::drop_many(&r.path, &all).unwrap();
+        })),
+    ];
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+            match e.file_type().unwrap().is_dir() {
+                true => copy(&e.path(), &to.join(e.file_name())),
+                false => drop(std::fs::copy(e.path(), to.join(e.file_name())).unwrap()),
+            }
+        }
+    }
+    let made = [fixture(false), fixture(true)];
+    for (name, dirty, op) in ops {
+        let dir = tempfile::tempdir().unwrap();
+        copy(Path::new(&made[dirty as usize].0.path), dir.path());
+        let r = Repo { path: dir.path().to_string_lossy().into_owned(), _dir: dir };
+        assert!(git::undo::undone(&r.path).unwrap().is_none());
+        op(&r);
+        let done = everything(&r);
+        let label = git::undo::undo(&r.path).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let undone = everything(&r);
+        assert_ne!(done, undone, "{name}");
+        assert_eq!(git::undo::undone(&r.path).unwrap().map(|e| e.label), Some(label.clone()), "{name}");
+        assert_eq!(git::undo::redo(&r.path).unwrap_or_else(|e| panic!("{name}: {e}")), label);
+        assert_eq!(everything(&r), done, "{name}, redone");
+        assert!(git::undo::undone(&r.path).unwrap().is_none());
+        assert_eq!(git::undo::undo(&r.path).unwrap_or_else(|e| panic!("{name}, again: {e}")), label);
+        assert_eq!(everything(&r), undone, "{name}, undone again");
+    }
+}
+
+#[test]
+fn redo_goes_forward_one_step_at_a_time() {
+    let r = Repo::new();
+    r.write("a.txt", "one\n");
+    r.commit_all("one");
+    let mut states = vec![everything(&r)];
+    r.write("a.txt", "two\n");
+    git::patch::stage_all(&r.path).unwrap();
+    git::commit::commit(&r.path, "two", false, true).unwrap();
+    git::branches::create_branch(&r.path, "next", None, true).unwrap();
+    git::branches::create_tag(&r.path, "t", "HEAD", None).unwrap();
+    let end = everything(&r);
+    let mut undone = vec![];
+    while !git::undo::list(&r.path).unwrap().is_empty() {
+        states.push(everything(&r));
+        undone.push(git::undo::undo(&r.path).unwrap());
+    }
+    for label in undone.iter().rev() {
+        assert_eq!(&git::undo::redo(&r.path).unwrap(), label);
+        assert_eq!(Some(everything(&r)), states.pop());
+    }
+    assert_eq!(everything(&r), end);
+    assert!(git::undo::redo(&r.path).unwrap_err().to_string().contains("Nothing to redo"));
+
+    // Doing something else is a new course.
+    git::undo::undo(&r.path).unwrap();
+    git::branches::create_tag(&r.path, "other", "HEAD", None).unwrap();
+    assert!(git::undo::undone(&r.path).unwrap().is_none());
+    assert!(git::undo::redo(&r.path).is_err());
+}
+
+#[test]
+fn redo_refuses_when_something_changed_since() {
+    let r = Repo::new();
+    r.write("a.txt", "one\n");
+    r.commit_all("one");
+    r.write("a.txt", "mine\n");
+    git::patch::discard_files(&r.path, &["a.txt".to_string()]).unwrap();
+    git::undo::undo(&r.path).unwrap();
+    // Edited since: discarding again would lose that.
+    r.write("a.txt", "mine, and more\n");
+    assert!(git::undo::redo(&r.path).unwrap_err().to_string().contains("a.txt changed since"));
+    assert_eq!(r.read("a.txt"), "mine, and more\n");
+
+    // A commit made in a terminal.
+    r.commit_all("two");
+    git::undo::undo(&r.path).unwrap_err();
+    git::branches::create_tag(&r.path, "t", "HEAD", None).unwrap();
+    git::undo::undo(&r.path).unwrap();
+    r.write("a.txt", "three\n");
+    r.commit_all("three");
+    assert!(git::undo::undone(&r.path).unwrap().is_none());
+    assert!(git::undo::redo(&r.path).is_err());
+    assert!(r.git(&["tag"]).is_empty());
+}
+
+#[test]
+fn undoing_the_first_commit_can_be_redone() {
+    let r = Repo::new();
+    r.write("a.txt", "one\n");
+    git::patch::stage_all(&r.path).unwrap();
+    git::commit::commit(&r.path, "one", false, true).unwrap();
+    let id = r.git(&["rev-parse", "HEAD"]);
+    git::undo::undo(&r.path).unwrap();
+    assert!(r.git(&["for-each-ref"]).is_empty());
+    git::undo::redo(&r.path).unwrap();
+    assert_eq!(r.git(&["rev-parse", "main"]), id);
+    assert!(r.git(&["status", "--porcelain"]).is_empty());
+}
+
+#[test]
+fn a_deleted_branch_comes_back_with_its_settings() {
+    let r = Repo::new();
+    r.write("a.txt", "one\n");
+    r.commit_all("one");
+    r.git(&["branch", "topic"]);
+    r.git(&["remote", "add", "origin", "https://example.com/x.git"]);
+    // It tracks a branch that's gone from the remote.
+    r.git(&["config", "branch.topic.remote", "origin"]);
+    r.git(&["config", "branch.topic.merge", "refs/heads/topic"]);
+    r.git(&["config", "branch.topic.rebase", "true"]);
+    let settings = || r.git(&["config", "--local", "--get-regexp", "^branch\\."]);
+    let before = settings();
+    git::branches::delete_branch(&r.path, "topic", true).unwrap();
+    git::undo::undo(&r.path).unwrap();
+    assert_eq!(settings(), before);
+}
+
+#[test]
+fn undoing_a_stash_applied_over_changes_takes_out_just_its_changes() {
+    let r = Repo::new();
+    r.write("a.txt", "a\n");
+    r.write("b.txt", "b\n");
+    r.commit_all("one");
+    r.write("a.txt", "stashed\n");
+    r.write("new/deep/file.txt", "stashed\n");
+    git::stash::save(&r.path, Some("s"), true, false, true).unwrap();
+    r.write("b.txt", "mine\n");
+    r.write("mine.txt", "mine\n");
+    r.git(&["add", "mine.txt"]);
+    let before = everything(&r);
+    for pop in [false, true] {
+        match pop {
+            true => git::stash::pop(&r.path, 0, false).unwrap(),
+            false => git::stash::apply(&r.path, 0).unwrap(),
+        }
+        assert_eq!(r.read("a.txt"), "stashed\n");
+        // Work on another file goes on meanwhile.
+        r.write("b.txt", "mine, and more\n");
+        git::undo::undo(&r.path).unwrap();
+        assert_eq!(r.read("b.txt"), "mine, and more\n");
+        r.write("b.txt", "mine\n");
+        assert_eq!(everything(&r), before);
+        assert!(!Path::new(&r.path).join("new").exists());
+    }
+
+    // One that conflicts, the same: back to how it was, conflicts gone.
+    r.write("a.txt", "other\n");
+    r.git(&["commit", "-q", "-m", "two", "a.txt"]);
+    let before = everything(&r);
+    git::stash::pop(&r.path, 0, false).unwrap_err();
+    assert!(r.read("a.txt").contains("<<<<<<<"));
+    git::undo::undo(&r.path).unwrap();
+    assert_eq!(everything(&r), before);
+    // Resolved by hand since: that's not thrown away.
+    git::stash::pop(&r.path, 0, false).unwrap_err();
+    r.write("a.txt", "resolved\n");
+    assert!(git::undo::undo(&r.path).unwrap_err().to_string().contains("a.txt changed since"));
+    assert_eq!(r.read("a.txt"), "resolved\n");
+}
+
+#[test]
+fn undoing_a_hard_reset_brings_uncommitted_changes_back() {
+    let r = Repo::new();
+    r.write("a.txt", "a\n");
+    r.write("old.txt", "old\n");
+    r.commit_all("one");
+    std::fs::remove_file(Path::new(&r.path).join("old.txt")).unwrap();
+    r.write("a.txt", "a2\n");
+    r.commit_all("two");
+    // Changed, staged and changed again, new and staged, deleted; and a file
+    // that isn't in git where the first commit has one.
+    r.write("a.txt", "staged\n");
+    r.write("new.txt", "new\n");
+    r.git(&["add", "-A"]);
+    r.write("a.txt", "staged, and more\n");
+    r.write("old.txt", "not in git\n");
+    r.write("notes.txt", "not in git either\n");
+    let before = everything(&r);
+    let first = r.git(&["rev-parse", "HEAD~1"]).trim().to_string();
+    git::commit::reset(&r.path, &first, "hard").unwrap();
+    assert_eq!((r.read("a.txt"), r.read("old.txt")), ("a\n".into(), "old\n".into()));
+    let after = everything(&r);
+    git::undo::undo(&r.path).unwrap();
+    assert_eq!(everything(&r), before);
+    git::undo::redo(&r.path).unwrap();
+    assert_eq!(everything(&r), after);
+    // Work since then isn't thrown away for it.
+    r.write("a.txt", "since\n");
+    assert!(git::undo::undo(&r.path).unwrap_err().to_string().starts_with("Commit or stash your changes"));
+    assert_eq!(r.read("a.txt"), "since\n");
 }

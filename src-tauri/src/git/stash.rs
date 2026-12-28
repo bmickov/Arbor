@@ -1,7 +1,7 @@
 //! Stashes: save, apply, pop, drop — all undoable.
 
 use super::undo::{self, Action};
-use super::{err, is_clean, open, short, signature, Error, Result};
+use super::{err, open, short, signature, Error, Result};
 use git2::{Oid, Repository, StashApplyOptions};
 use serde::Serialize;
 
@@ -100,6 +100,38 @@ pub fn restore_entry(repo: &Repository, id: Oid, message: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The message a stash has in the list.
+pub fn message_of(repo: &Repository, id: &str) -> Option<String> {
+    let log = repo.reflog("refs/stash").ok()?;
+    log.iter().find(|e| e.id_new().to_string() == id).and_then(|e| e.message().ok().flatten().map(str::to_string))
+}
+
+/// Take a stash off the list.
+pub fn forget(repo: &Repository, id: Oid) -> Result<()> {
+    let mut repo = Repository::open(repo.path())?;
+    let at = index_of(&repo.path().to_string_lossy(), &id.to_string())?;
+    Ok(repo.stash_drop(at)?)
+}
+
+/// The files a stash has something about.
+pub fn paths_in(repo: &Repository, id: Oid) -> Result<Vec<String>> {
+    let stash = repo.find_commit(id)?;
+    let base = stash.parent(0)?.tree()?;
+    let mut paths = std::collections::BTreeSet::new();
+    let mut add = |from: Option<&git2::Tree>, to: &git2::Tree| -> Result<()> {
+        for d in repo.diff_tree_to_tree(from, Some(to), None)?.deltas() {
+            paths.extend([d.old_file().path(), d.new_file().path()].into_iter().flatten().map(super::slashes));
+        }
+        Ok(())
+    };
+    add(Some(&base), &stash.tree()?)?;
+    add(Some(&base), &stash.parent(1)?.tree()?)?;
+    if let Ok(untracked) = stash.parent(2) {
+        add(None, &untracked.tree()?)?;
+    }
+    Ok(paths.into_iter().collect())
 }
 
 pub fn save(repo_path: &str, message: Option<&str>, include_untracked: bool, keep_index: bool, quiet: bool) -> Result<()> {
@@ -342,13 +374,7 @@ fn put_files_back(repo: &Repository, index: &mut git2::Index, paths: &[String]) 
 fn remove_file(root: &std::path::Path, path: &str) {
     let Ok(full) = super::in_workdir(root, path) else { return };
     let _ = std::fs::remove_file(&full);
-    let mut dir = full.parent();
-    while let Some(d) = dir {
-        if d == root || !d.starts_with(root) || std::fs::remove_dir(d).is_err() {
-            break;
-        }
-        dir = d.parent();
-    }
+    super::remove_empty_folders(root, &full);
 }
 
 fn apply_opts() -> StashApplyOptions<'static> {
@@ -420,15 +446,15 @@ fn map_apply(e: git2::Error) -> Error {
 
 pub fn apply(repo_path: &str, index: usize) -> Result<()> {
     let mut repo = open(repo_path)?;
-    let clean = is_clean(&repo)?;
-    let (_, msg) = entry_at(&mut repo, index)?;
+    let (id, msg) = entry_at(&mut repo, index)?;
+    let before = undo::Before::of(&repo, &paths_in(&repo, id)?)?;
     let applied = apply_stash(&mut repo, index);
     let conflicted = repo.index()?.has_conflicts();
     if !conflicted {
         applied.map_err(map_apply)?;
     }
-    if clean {
-        undo::record(&repo, format!("Apply stash \"{}\"", pretty(&msg)), Action::ResetWorktree { expect: undo::worktree_mark(&repo) });
+    if let Some(back) = before.back(&repo, None) {
+        undo::record(&repo, format!("Apply stash \"{}\"", pretty(&msg)), back);
     }
     if conflicted {
         return err(CONFLICTED);
@@ -441,22 +467,23 @@ const CONFLICTED: &str = "The stashed changes conflict with the files in your wo
 
 pub fn pop(repo_path: &str, index: usize, quiet: bool) -> Result<()> {
     let mut repo = open(repo_path)?;
-    let clean = is_clean(&repo)?;
     let (id, msg) = entry_at(&mut repo, index)?;
+    let before = if quiet { None } else { Some(undo::Before::of(&repo, &paths_in(&repo, id)?)?) };
     // Apply, then drop only if nothing conflicted, like `git stash pop`:
     // a conflicted pop keeps the stash so the changes can't be lost.
     let applied = apply_stash(&mut repo, index);
     let conflicted = repo.index()?.has_conflicts();
-    if conflicted {
-        if clean && !quiet {
-            undo::record(&repo, format!("Pop stash \"{}\"", pretty(&msg)), Action::ResetWorktree { expect: undo::worktree_mark(&repo) });
-        }
-        return err(CONFLICTED);
+    let mut list = None;
+    if !conflicted {
+        applied.map_err(map_apply)?;
+        repo.stash_drop(index)?;
+        list = Some(Action::RestoreStash { oid: id.to_string(), message: msg.clone(), reset_worktree: false, expect: None });
     }
-    applied.map_err(map_apply)?;
-    repo.stash_drop(index)?;
-    if !quiet {
-        undo::record(&repo, format!("Pop stash \"{}\"", pretty(&msg)), Action::RestoreStash { oid: id.to_string(), message: msg, reset_worktree: clean, expect: if clean { undo::worktree_mark(&repo) } else { None } });
+    if let Some(back) = before.and_then(|b| b.back(&repo, list)) {
+        undo::record(&repo, format!("Pop stash \"{}\"", pretty(&msg)), back);
+    }
+    if conflicted {
+        return err(CONFLICTED);
     }
     Ok(())
 }

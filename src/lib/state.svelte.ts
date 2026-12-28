@@ -63,6 +63,7 @@ interface TabData {
   refs: Refs | null;
   stashes: StashEntry[];
   undoTop: UndoEntry | null;
+  redoTop: UndoEntry | null;
   log: CommitRow[];
   logMore: boolean;
   logScope: string;
@@ -300,6 +301,7 @@ class App {
   refs = $state.raw<Refs | null>(null);
   stashes = $state.raw<StashEntry[]>([]);
   undoTop = $state<UndoEntry | null>(null);
+  redoTop = $state<UndoEntry | null>(null);
 
   view = $state<View>("changes");
   scope = $state("all");
@@ -591,7 +593,7 @@ class App {
     return {
       ...this.uiSnapshot(),
       data: new Loaded({
-        repo: this.repo, status: this.status, refs: this.refs, stashes: this.stashes, undoTop: this.undoTop,
+        repo: this.repo, status: this.status, refs: this.refs, stashes: this.stashes, undoTop: this.undoTop, redoTop: this.redoTop,
         log: this.log, logMore: this.logMore, logScope: this.logScope, scopePlaces: this.scopePlaces, lastSig: this.lastSig, logSig: this.logSig, refsSig: this.refsSig,
       }),
     };
@@ -604,6 +606,7 @@ class App {
     this.refs = d?.refs ?? null;
     this.stashes = d?.stashes ?? [];
     this.undoTop = d?.undoTop ?? null;
+    this.redoTop = d?.redoTop ?? null;
     this.view = t?.view ?? "changes";
     this.scope = t?.scope ?? "all";
     this.log = d?.log ?? [];
@@ -940,13 +943,13 @@ class App {
     try {
       const at = this.inView();
       const saw = await api.glance(...at).catch(() => "");
-      const [status, refs, stashes, undo] = await Promise.all([
-        api.status(p), api.refs(p), api.stashes(p), api.undoList(p),
+      const [status, refs, stashes, [undo, redo]] = await Promise.all([
+        api.status(p), api.refs(p), api.stashes(p), api.undoTop(p),
       ]);
       if (p !== this.path) return;
       this.glanced = { at: JSON.stringify(at), saw };
       // Skip all UI work when a background refresh finds nothing new.
-      const sig = JSON.stringify([status, refs, stashes, undo[0] ?? null]);
+      const sig = JSON.stringify([status, refs, stashes, undo, redo]);
       const changed = sig !== this.lastSig;
       this.lastSig = sig;
       if (!changed && !withLog && !this.workdirMayHaveChanged) return;
@@ -959,7 +962,8 @@ class App {
       this.refs = refs;
       this.noteGone(p, refs);
       this.stashes = stashes;
-      this.undoTop = undo[0] ?? null;
+      this.undoTop = undo;
+      this.redoTop = redo;
       if (this.selectedStash !== null && !stashes.some((s) => s.oid === this.selectedStash)) this.selectedStash = null;
       // The history only changes with HEAD and the refs: editing files (the
       // usual reason for a change here) leaves it alone, so don't reload it.
@@ -1276,7 +1280,22 @@ class App {
       toasts.push("info", "Nothing to undo.");
       return;
     }
-    await this.act("Undo", () => api.undo(this.path), { success: (label) => `Undid: ${label}` });
+    const path = this.path;
+    const label = await this.act("Undo", (_c, at) => api.undo(at!));
+    if (label === undefined) return;
+    const again = this.path === path && this.redoTop ? { label: "Redo", run: () => this.redo() } : undefined;
+    toasts.push("success", this.where(path, `Undid: ${label}`), again, undefined, "undo");
+  }
+
+  async redo() {
+    if (!this.repo || this.busy) return;
+    if (!this.redoTop) {
+      toasts.push("info", "Nothing to redo.");
+      return;
+    }
+    const path = this.path;
+    const label = await this.act("Redo", (_c, at) => api.redo(at!));
+    if (label !== undefined) toasts.push("success", this.where(path, `Redid: ${label}`), undefined, undefined, "undo");
   }
 
   get headBranch(): string | null {

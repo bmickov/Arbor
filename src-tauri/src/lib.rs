@@ -758,8 +758,28 @@ async fn undo(repo: String) -> R<String> {
     blocking(move || git::undo::undo(&repo)).await
 }
 #[tauri::command]
-async fn undo_list(repo: String) -> R<Vec<git::undo::Entry>> {
-    blocking(move || git::undo::list(&repo)).await
+async fn redo(repo: String) -> R<String> {
+    blocking(move || git::undo::redo(&repo)).await
+}
+/// What the undo list shows of an entry (what it would put back can be a lot).
+#[derive(serde::Serialize)]
+struct Undoable {
+    label: String,
+    time: i64,
+}
+impl From<git::undo::Entry> for Undoable {
+    fn from(e: git::undo::Entry) -> Undoable {
+        Undoable { label: e.label, time: e.time }
+    }
+}
+#[tauri::command]
+async fn undo_list(repo: String) -> R<Vec<Undoable>> {
+    blocking(move || Ok(git::undo::list(&repo)?.into_iter().map(Undoable::from).collect())).await
+}
+/// What Undo and Redo would do now.
+#[tauri::command]
+async fn undo_top(repo: String) -> R<(Option<Undoable>, Option<Undoable>)> {
+    blocking(move || Ok((git::undo::list(&repo)?.into_iter().next().map(Undoable::from), git::undo::undone(&repo)?.map(Undoable::from)))).await
 }
 
 // ------------------------------------------------------------------ system
@@ -925,7 +945,7 @@ pub fn run() {
             merge, merge_into, squash_merge, abort_merge, rebase, rebase_branch, interactive_rebase,
             fetch, pull, push, push_tag, checkout_request, delete_remote_tag, delete_remote_branch, stop_transfer, ask_reply, agents_list, write_message, stop_writing,
             stash_list, stash_save, stash_apply, stash_pop, stash_pop_latest, stash_drop_many, stash_branch,
-            undo, undo_list,
+            undo, redo, undo_list, undo_top,
             open_external, open_terminal, quit, update_context, update_check, update_install, startup_request, log_ui, desktop_entry,
         ])
         .build(tauri::generate_context!())

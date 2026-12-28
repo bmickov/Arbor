@@ -239,12 +239,18 @@ pub fn reset(repo_path: &str, id: &str, mode: &str) -> Result<()> {
     super::rebase::require_not_paused(&repo)?;
     let before = head_oid(&repo);
     let target = repo.find_object(oid(id)?, None)?;
+    let label = format!("Reset to {}", short(target.id()));
     match mode {
         "soft" => repo.reset(&target, ResetType::Soft, None)?,
-        "hard" => super::hard_reset_to(&repo, target.id())?,
+        "hard" => {
+            let lost = undo::before_hard_reset(&repo, target.id())?;
+            super::hard_reset_to(&repo, target.id())?;
+            undo::record_hard_reset(&repo, label, before, lost);
+            return Ok(());
+        }
         _ => repo.reset(&target, ResetType::Mixed, None)?,
     }
-    undo::record_head_move(&repo, format!("Reset to {}", short(target.id())), before, mode);
+    undo::record_head_move(&repo, label, before, mode);
     Ok(())
 }
 

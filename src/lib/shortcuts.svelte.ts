@@ -54,6 +54,7 @@ export const COMMANDS: Command[] = [
   { id: "sidebar", label: "Show or hide the sidebar", group: "General", keys: ["Ctrl+\\"], repo: true, run: () => (app.layout.sidebarHidden = !app.layout.sidebarHidden) },
   { id: "refresh", label: "Refresh", group: "General", keys: ["Ctrl+R", "F5"], repo: true, inInputs: true, run: () => app.refresh(true) },
   { id: "undo", label: "Undo the last operation", group: "General", keys: ["Ctrl+Z"], repo: true, run: () => app.undo() },
+  { id: "redo", label: "Redo what was undone", group: "General", keys: ["Ctrl+Shift+Z", "Ctrl+Y"], repo: true, run: () => app.redo() },
   { id: "fullscreen", label: "Full screen", group: "General", keys: ["F11"], inInputs: true, run: async () => {
     const w = getCurrentWindow();
     await w.setFullscreen(!(await w.isFullscreen()));

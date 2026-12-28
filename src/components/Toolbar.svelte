@@ -47,6 +47,7 @@
   const pullOff = $derived(!!app.busy || !st?.branch || noRemote || unborn);
   const stashOff = $derived(!!app.busy || unborn || midOperation || nothingToStash);
   const undoOff = $derived(!!app.busy || !app.undoTop);
+  const undoMenuOff = $derived(!!app.busy || !(app.undoTop || app.redoTop));
   const NO_REMOTE = "This repository has no remotes yet. Add one with + next to Remotes in the sidebar.";
   const NO_COMMIT = "Make a first commit first.";
 
@@ -165,11 +166,11 @@
     <button class="tool" onclick={(e) => act.flowMenu(e)} disabled={!!app.busy} title="Git-flow: start and finish features, releases and hotfixes">
       <Icon name="flow" /><span>Git-flow</span>
     </button>
-    <div class="split" class:off={undoOff}>
+    <div class="split" class:off={undoMenuOff}>
       <button class="tool" onclick={() => app.undo()} oncontextmenu={(e) => act.undoMenu(e)} data-undo disabled={undoOff} title={undoTitle}>
         <Icon name="undo" /><span>Undo</span>
       </button>
-      <button class="more" onclick={(e) => dropdown(e, act.undoItems(), "Undo history")} disabled={undoOff} aria-label="Undo history" title="Undo history: undo several actions at once"><Icon name="down" size={10} /></button>
+      <button class="more" onclick={(e) => dropdown(e, act.undoItems(), "Undo history")} disabled={undoMenuOff} aria-label="Undo history" title="Redo, or undo several actions at once"><Icon name="down" size={10} /></button>
     </div>
   </div>
 

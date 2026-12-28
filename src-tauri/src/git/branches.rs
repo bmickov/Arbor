@@ -268,7 +268,7 @@ fn checked_out_elsewhere(repo: &Repository, name: &str) -> Option<String> {
 }
 
 /// Where HEAD points now: "refs/heads/x", or a commit id when detached.
-fn head_target(repo: &Repository) -> String {
+pub(super) fn head_target(repo: &Repository) -> String {
     if !repo.head_detached().unwrap_or(false) {
         if let Ok(h) = repo.find_reference("HEAD") {
             if let Ok(Some(t)) = h.symbolic_target() {
@@ -456,10 +456,20 @@ pub fn delete_branch(repo_path: &str, name: &str, force: bool) -> Result<()> {
     if !force && !merged_or_pushed(&repo, &b, tip) {
         return err(format!("NOT_MERGED:'{name}' has commits that aren't merged into the current branch."));
     }
-    let upstream = b.upstream().ok().and_then(|u| u.name().ok().flatten().map(|s| s.to_string()));
+    let back = branch_as_it_is(&repo, name)?;
     b.delete()?;
-    undo::record(&repo, format!("Delete branch {name}"), Action::RecreateBranch { name: name.into(), oid: tip.to_string(), upstream });
+    undo::record(&repo, format!("Delete branch {name}"), back);
     Ok(())
+}
+
+/// What brings a branch back as it is now, with its settings.
+pub(super) fn branch_as_it_is(repo: &Repository, name: &str) -> Result<Action> {
+    let b = repo.find_branch(name, BranchType::Local)?;
+    let tip = b.get().target().ok_or_else(|| Error::Msg(format!("'{name}' has no commit.")))?;
+    let upstream = b.upstream().ok().and_then(|u| u.name().ok().flatten().map(|s| s.to_string()));
+    let own = format!("branch.{name}.");
+    let config = local_settings(repo)?.into_iter().filter_map(|(k, v)| Some((k.strip_prefix(&own)?.to_string(), v))).filter(|(k, _)| !k.contains('.')).collect();
+    Ok(Action::RecreateBranch { name: name.into(), oid: tip.to_string(), upstream, config })
 }
 
 /// Which of `names` have commits that aren't in HEAD or in their upstream,
@@ -499,16 +509,16 @@ pub fn delete_branches(repo_path: &str, names: &[String], force: bool) -> Result
         if !force && !merged_or_pushed(&repo, &b, tip) {
             unmerged.push(name.clone());
         }
-        found.push((name.clone(), b, tip));
+        found.push((name.clone(), b));
     }
     if !unmerged.is_empty() {
         return err(format!("NOT_MERGED:{}", unmerged.join("\n")));
     }
     let mut actions = vec![];
-    for (name, mut b, tip) in found {
-        let upstream = b.upstream().ok().and_then(|u| u.name().ok().flatten().map(|s| s.to_string()));
+    for (name, mut b) in found {
+        let back = branch_as_it_is(&repo, &name)?;
         b.delete()?;
-        actions.push(Action::RecreateBranch { name, oid: tip.to_string(), upstream });
+        actions.push(back);
     }
     let n = actions.len();
     if n == 1 {
@@ -602,17 +612,21 @@ pub fn add_remote(repo_path: &str, name: &str, url: &str) -> Result<()> {
 
 pub fn remove_remote(repo_path: &str, name: &str) -> Result<()> {
     let repo = open(repo_path)?;
-    let url = repo.find_remote(name).map_err(|_| Error::Msg(format!("There's no remote called '{name}'.")))?.url().unwrap_or("").to_string();
-    let (config, refs) = remote_traces(&repo, name)?;
+    let back = remote_as_it_is(&repo, name)?;
     repo.remote_delete(name)?;
-    undo::record(&repo, format!("Remove remote {name}"), Action::RecreateRemote { name: name.into(), url, config, refs });
+    undo::record(&repo, format!("Remove remote {name}"), back);
     Ok(())
 }
 
-/// What goes when a remote does: its settings and those of the branches that
-/// track it, and its remote-tracking branches with where they point.
-type Pairs = Vec<(String, String)>;
-fn remote_traces(repo: &Repository, name: &str) -> Result<(Pairs, Pairs)> {
+/// What brings a remote back as it is now.
+pub(super) fn remote_as_it_is(repo: &Repository, name: &str) -> Result<Action> {
+    let url = repo.find_remote(name).map_err(|_| Error::Msg(format!("There's no remote called '{name}'.")))?.url().unwrap_or("").to_string();
+    let (config, refs) = remote_traces(repo, name)?;
+    Ok(Action::RecreateRemote { name: name.into(), url, config, refs })
+}
+
+/// The repository's own settings.
+fn local_settings(repo: &Repository) -> Result<Pairs> {
     let local = repo.config()?.open_level(git2::ConfigLevel::Local)?;
     let mut all: Pairs = vec![];
     let mut entries = local.entries(None)?;
@@ -622,6 +636,14 @@ fn remote_traces(repo: &Repository, name: &str) -> Result<(Pairs, Pairs)> {
             all.push((k.to_string(), v.to_string()));
         }
     }
+    Ok(all)
+}
+
+/// What goes when a remote does: its settings and those of the branches that
+/// track it, and its remote-tracking branches with where they point.
+type Pairs = Vec<(String, String)>;
+fn remote_traces(repo: &Repository, name: &str) -> Result<(Pairs, Pairs)> {
+    let all = local_settings(repo)?;
     let tracks: Vec<String> = all.iter().filter(|(k, v)| v == name && k.starts_with("branch.") && k.ends_with(".remote")).map(|(k, _)| k.trim_end_matches("remote").to_string()).collect();
     let own = format!("remote.{name}.");
     let config = all
