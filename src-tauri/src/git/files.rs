@@ -21,17 +21,18 @@ pub fn ignore(repo_path: &str, pattern: &str) -> Result<bool> {
     }
     let repo = open(repo_path)?;
     let file = workdir(&repo)?.join(".gitignore");
-    let current = std::fs::read_to_string(&file).unwrap_or_default();
+    let current = super::insight::ignore_text(&file)?;
     if current.lines().any(|l| l.trim() == pattern) {
         return Ok(false);
     }
     let saved = undo::save_files(&repo, &[".gitignore".to_string()])?;
+    let end = if current.contains("\r\n") { "\r\n" } else { "\n" };
     let mut text = current;
     if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
+        text.push_str(end);
     }
     text.push_str(pattern);
-    text.push('\n');
+    text.push_str(end);
     std::fs::write(&file, text)?;
     undo::record_files(&repo, format!("Ignore {pattern}"), saved);
     Ok(true)
@@ -71,8 +72,8 @@ pub fn restore_file(repo_path: &str, rev: &str, path: &str) -> Result<()> {
             }
             // A checkout of just this file, so its line endings and its
             // executable bit come out as git would write them.
-            let mut co = git2::build::CheckoutBuilder::new();
-            co.force().update_index(false).disable_pathspec_match(true).path(path);
+            let mut co = super::forced(&repo);
+            co.update_index(false).disable_pathspec_match(true).path(path);
             repo.checkout_tree(commit.as_object(), Some(&mut co))?;
         }
         None => {

@@ -31,6 +31,25 @@ pub(crate) fn record_base(repo: &Repository, branch: &str, base: &str) -> Result
     Ok(())
 }
 
+/// A branch was renamed: those stacked on it are still stacked on it.
+pub(crate) fn renamed(repo: &Repository, from: &str, to: &str) -> Result<()> {
+    let mut on_it = vec![];
+    let mut cfg = repo.config()?.open_level(git2::ConfigLevel::Local)?;
+    {
+        let mut entries = cfg.entries(Some(r"^branch\..*\.arborparent$"))?;
+        while let Some(e) = entries.next() {
+            let e = e?;
+            if e.value().ok() == Some(from) {
+                on_it.extend(e.name().ok().map(str::to_string));
+            }
+        }
+    }
+    for k in on_it {
+        cfg.set_str(&k, to)?;
+    }
+    Ok(())
+}
+
 /// Mark `branch` as stacked on `parent` (None removes it from its stack).
 pub fn set_parent(repo_path: &str, branch: &str, parent: Option<&str>) -> Result<()> {
     let repo = open(repo_path)?;
@@ -42,11 +61,16 @@ pub fn set_parent(repo_path: &str, branch: &str, parent: Option<&str>) -> Result
             }
             // No loops: the parent mustn't (eventually) sit on this branch.
             let mut up = Some(p.to_string());
+            let mut seen = std::collections::HashSet::new();
             while let Some(u) = up {
                 if u == branch {
                     return err(format!("{p} is already stacked on {branch}."));
                 }
                 up = parent_of(&repo, &u);
+                // (A loop among others can only come from the config itself.)
+                if !seen.insert(u) {
+                    break;
+                }
             }
             let base = repo.merge_base(tip(&repo, branch)?, tip(&repo, p)?)?;
             cfg.set_str(&key(branch, "arborparent"), p)?;

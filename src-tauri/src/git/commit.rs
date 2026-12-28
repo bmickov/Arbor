@@ -38,6 +38,15 @@ pub fn commit_signed(repo_path: &str, message: &str, amend: bool, skip_hooks: bo
     }
     let merging = repo.state() == git2::RepositoryState::Merge;
     let state = repo.state();
+    if amend && state != git2::RepositoryState::Clean && state != git2::RepositoryState::Bisect {
+        let what = match state {
+            git2::RepositoryState::Merge => "merge",
+            git2::RepositoryState::CherryPick | git2::RepositoryState::CherryPickSequence => "cherry-pick",
+            git2::RepositoryState::Revert | git2::RepositoryState::RevertSequence => "revert",
+            _ => "rebase",
+        };
+        return err(format!("A {what} is in progress. Finish it (or abort it) before amending the last commit."));
+    }
     // A cherry-pick or revert that stopped on conflicts: one parent, and a
     // cherry-pick keeps the original author.
     let picking = matches!(state, git2::RepositoryState::CherryPick | git2::RepositoryState::Revert);
@@ -171,6 +180,7 @@ pub fn cherry_pick(repo_path: &str, id: &str) -> Result<CommitResult> {
     let mainline = if c.parent_count() > 1 { 1 } else { 0 };
     let mut idx = repo.cherrypick_commit(&c, &head, mainline, None)?;
     if idx.has_conflicts() {
+        super::rebase::room_for(&repo, &c, false)?;
         // Stop like git: the conflicts go in the working tree to resolve, then commit.
         let mut opts = git2::CherrypickOptions::new();
         if mainline > 0 {
@@ -204,6 +214,7 @@ pub fn revert(repo_path: &str, id: &str) -> Result<CommitResult> {
     let mainline = if c.parent_count() > 1 { 1 } else { 0 };
     let mut idx = repo.revert_commit(&c, &head, mainline, None)?;
     if idx.has_conflicts() {
+        super::rebase::room_for(&repo, &c, true)?;
         let mut opts = git2::RevertOptions::new();
         if mainline > 0 {
             opts.mainline(mainline);
@@ -225,14 +236,14 @@ pub fn revert(repo_path: &str, id: &str) -> Result<CommitResult> {
 /// Move the current branch to `id`. mode: soft | mixed | hard.
 pub fn reset(repo_path: &str, id: &str, mode: &str) -> Result<()> {
     let repo = open(repo_path)?;
+    super::rebase::require_not_paused(&repo)?;
     let before = head_oid(&repo);
     let target = repo.find_object(oid(id)?, None)?;
-    let kind = match mode {
-        "soft" => ResetType::Soft,
-        "hard" => ResetType::Hard,
-        _ => ResetType::Mixed,
-    };
-    repo.reset(&target, kind, None)?;
+    match mode {
+        "soft" => repo.reset(&target, ResetType::Soft, None)?,
+        "hard" => super::hard_reset_to(&repo, target.id())?,
+        _ => repo.reset(&target, ResetType::Mixed, None)?,
+    }
     undo::record_head_move(&repo, format!("Reset to {}", short(target.id())), before, mode);
     Ok(())
 }

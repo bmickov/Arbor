@@ -95,9 +95,13 @@ pub fn conflict_file(repo_path: &str, path: &str) -> Result<ConflictFile> {
     };
 
     let full = super::in_workdir(repo.workdir().ok_or_else(|| Error::Msg("This repository has no working tree.".into()))?, path)?;
-    let bytes = std::fs::read(&full).ok();
-    let mut binary = bytes.as_deref().map(is_binary).unwrap_or(false);
+    // A link is taken from one side or the other, as a binary file is: it
+    // has no lines to choose from, and what it leads to isn't in question.
+    let link = full.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink());
+    let bytes = if link { None } else { std::fs::read(&full).ok() };
+    let mut binary = link || bytes.as_deref().map(is_binary).unwrap_or(false);
     for e in [&c.ancestor, &c.our, &c.their].into_iter().flatten() {
+        binary |= e.mode == 0o120000;
         if let Ok(b) = repo.find_blob(e.id) {
             binary |= b.is_binary();
         }
@@ -196,6 +200,9 @@ pub fn resolve_with_content(repo_path: &str, path: &str, content: &str) -> Resul
     let full = super::in_workdir(repo.workdir().ok_or_else(|| Error::Msg("This repository has no working tree.".into()))?, path)?;
     if let Some(dir) = full.parent() {
         std::fs::create_dir_all(dir)?;
+    }
+    if full.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+        std::fs::remove_file(&full)?;
     }
     std::fs::write(&full, content)?;
     if super::lfs::is_lfs(&repo, path) && super::lfs::used(&repo) {

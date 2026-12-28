@@ -154,7 +154,15 @@ pub fn add(repo_path: &str, path: &str, branch: &str, create: bool, start: Optio
     let reference = local.into_reference();
     let mut opts = WorktreeAddOptions::new();
     opts.reference(Some(&reference));
-    let wt = repo.worktree(&name, &dest, Some(&opts))?;
+    let made = repo.worktree(&name, &dest, Some(&opts));
+    if made.is_err() && create {
+        // Without its folder the new branch isn't wanted, and would be in
+        // the way of trying again.
+        if let Ok(mut b) = repo.find_branch(branch, BranchType::Local) {
+            let _ = b.delete();
+        }
+    }
+    let wt = made?;
     Ok(wt.path().to_string_lossy().trim_end_matches(['/', '\\']).to_string())
 }
 
@@ -241,7 +249,7 @@ pub fn submodules(repo_path: &str) -> Result<Vec<SubmoduleInfo>> {
             "ok"
         };
         out.push(SubmoduleInfo {
-            path: sm.path().to_string_lossy().replace('\\', "/"),
+            path: super::slashes(sm.path()),
             full_path: root.join(sm.path()).to_string_lossy().to_string(),
             url: sm.url().ok().flatten().map(str::to_string),
             branch: sm.branch().ok().flatten().map(str::to_string),
@@ -259,7 +267,7 @@ pub fn submodules(repo_path: &str) -> Result<Vec<SubmoduleInfo>> {
 fn update_all(repo: &Repository, only: &[String], creds: &Option<Creds>, progress: &Progress) -> Result<usize> {
     let mut n = 0;
     for mut sm in repo.submodules()? {
-        let path = sm.path().to_string_lossy().replace('\\', "/");
+        let path = super::slashes(sm.path());
         if !only.is_empty() && !only.contains(&path) {
             continue;
         }

@@ -30,14 +30,16 @@ pub struct RebaseOutcome {
     pub conflicts: Vec<String>,
 }
 
+fn not_a_merge(c: &Commit) -> Result<()> {
+    if c.parent_count() > 1 {
+        return err(format!("{} is a merge commit. Rebasing across merges isn't supported; merge instead.", short(c.id())));
+    }
+    Ok(())
+}
+
 /// Tree produced by applying `c`'s changes on top of `onto`; None when they conflict.
 fn pick_tree(repo: &Repository, c: &Commit, onto: &Commit) -> Result<Option<Oid>> {
-    if c.parent_count() > 1 {
-        return err(format!(
-            "{} is a merge commit. Rebasing across merges isn't supported; merge instead.",
-            short(c.id())
-        ));
-    }
+    not_a_merge(c)?;
     if c.parent_count() == 1 && c.parent_id(0)? == onto.id() {
         return Ok(Some(c.tree_id()));
     }
@@ -268,9 +270,10 @@ fn conflicted_paths(repo: &Repository) -> Result<Vec<String>> {
 /// Stop at `p.step`: HEAD detached at `current`, its changes applied with markers.
 fn pause(repo: &Repository, p: Paused, current: Oid) -> Result<RebaseOutcome> {
     let cur = repo.find_commit(current)?;
+    let c = repo.find_commit(oid(&p.step.oid)?)?;
+    room_for(repo, &c, p.step.action == "revert")?;
     checkout_replayed(repo, &cur)?;
     repo.set_head_detached(current)?;
-    let c = repo.find_commit(oid(&p.step.oid)?)?;
     if p.step.action == "revert" {
         repo.revert(&c, None)?;
     } else {
@@ -283,20 +286,32 @@ fn pause(repo: &Repository, p: Paused, current: Oid) -> Result<RebaseOutcome> {
         let _ = std::fs::remove_file(repo.path().join(f));
     }
     std::fs::write(repo.path().join("REBASE_HEAD"), format!("{}\n", c.id()))?;
-    std::fs::write(state_file(repo), serde_json::to_string_pretty(&p)?)?;
+    super::write_whole(&state_file(repo), serde_json::to_string_pretty(&p)?.as_bytes())?;
     Ok(RebaseOutcome { result: "conflicts", head: current.to_string(), conflicts: conflicted_paths(repo)? })
 }
 
+/// Refuse, before anything moves, to put a commit's conflicting changes (or
+/// its revert's) where a file is that isn't in Git yet.
+pub fn room_for(repo: &Repository, c: &Commit, revert: bool) -> Result<()> {
+    let before = c.parent(0).ok().map(|p| p.tree()).transpose()?;
+    match (revert, before) {
+        (false, before) => super::make_way(repo, before.as_ref(), &c.tree()?),
+        (true, Some(before)) => super::make_way(repo, Some(&c.tree()?), &before),
+        (true, None) => Ok(()),
+    }
+}
+
 /// Check out commits replayed so far. Coming back from a pause the working
-/// tree is ours to replace; the first time, a file that isn't in Git yet can
-/// be in the way, and isn't overwritten (as with any checkout).
+/// tree is ours to replace. Either way, a file that isn't in Git yet can be
+/// in the way, and isn't overwritten (as with any checkout).
 fn checkout_replayed(repo: &Repository, commit: &Commit) -> Result<()> {
     if !state_file(repo).exists() {
         return super::checkout_safe(repo, commit);
     }
-    let mut co = git2::build::CheckoutBuilder::new();
-    co.force();
-    Ok(repo.checkout_tree(commit.as_object(), Some(&mut co))?)
+    // (HEAD is detached while paused.) Conflicts left unresolved go too.
+    super::make_way(repo, Some(&repo.head()?.peel_to_tree()?), &commit.tree()?)?;
+    repo.set_head_detached(commit.id())?;
+    super::hard_reset_to(repo, commit.id())
 }
 
 /// Point the branch (or detached HEAD) at `new` and check it out.
@@ -359,6 +374,10 @@ pub fn start_with(
     reflog: &str,
     stack: Option<(String, String)>,
 ) -> Result<RebaseOutcome> {
+    // Known before anything moves, rather than when it's that one's turn.
+    for s in steps.iter().filter(|s| s.action != "drop") {
+        not_a_merge(&repo.find_commit(oid(&s.oid)?)?)?;
+    }
     let head = repo.head()?.peel_to_commit()?;
     let branch = if repo.head_detached().unwrap_or(false) { None } else { repo.head()?.name().ok().map(str::to_string) };
     let p = Paused {
@@ -416,15 +435,13 @@ pub fn abort_rebase(repo_path: &str) -> Result<()> {
     let repo = open(repo_path)?;
     let Some(p) = paused(&repo) else { return err("No rebase is paused.") };
     let orig = repo.find_commit(oid(&p.orig_head)?)?;
-    let mut co = git2::build::CheckoutBuilder::new();
-    co.force().remove_untracked(false);
-    repo.checkout_tree(orig.as_object(), Some(&mut co))?;
+    repo.checkout_tree(orig.as_object(), Some(&mut super::forced(&repo)))?;
     match &p.branch {
         Some(b) => repo.set_head(b)?,
         None => repo.set_head_detached(orig.id())?,
     }
     // Make sure the index matches too (no conflict entries left).
-    repo.reset(orig.as_object(), git2::ResetType::Hard, None)?;
+    super::hard_reset_to(&repo, orig.id())?;
     let _ = std::fs::remove_file(state_file(&repo));
     let _ = std::fs::remove_file(repo.path().join("REBASE_HEAD"));
     repo.cleanup_state()?;

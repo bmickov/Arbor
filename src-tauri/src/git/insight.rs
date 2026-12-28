@@ -124,7 +124,7 @@ pub fn grep(repo_path: &str, rev: &str, query: &str, case: bool, regex: bool, li
         if !maybe {
             return TreeWalkResult::Ok;
         }
-        let path = format!("{dir}{}", entry.name().unwrap_or(""));
+        let path = format!("{dir}{}", String::from_utf8_lossy(entry.name_bytes()));
         for (i, line) in text.lines().enumerate() {
             let found: Vec<[usize; 2]> = re
                 .find_iter(line)
@@ -237,10 +237,24 @@ pub fn edit_remote(repo_path: &str, name: &str, new_name: &str, url: &str, push_
     Ok(())
 }
 
+/// A .gitignore's text ("" when there's none). One in another encoding isn't
+/// for a text box: saving it would lose what couldn't be read. Nor is one
+/// that's a link: git doesn't follow it, and it can lead out of the repository.
+pub fn ignore_text(file: &std::path::Path) -> Result<String> {
+    if file.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+        return err(".gitignore is a link here, which git doesn't follow. Replace it with a file to change it.");
+    }
+    match std::fs::read(file) {
+        Ok(b) => String::from_utf8(b).map_err(|_| Error::Msg(".gitignore isn't in UTF-8. Convert it in a text editor to change it here.".into())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => err(format!("Couldn't read .gitignore: {e}")),
+    }
+}
+
 pub fn read_ignore(repo_path: &str) -> Result<String> {
     let repo = open(repo_path)?;
     let root = repo.workdir().ok_or_else(|| Error::Msg("This repository has no working tree.".into()))?;
-    Ok(std::fs::read_to_string(root.join(".gitignore")).unwrap_or_default())
+    ignore_text(&root.join(".gitignore"))
 }
 
 pub fn write_ignore(repo_path: &str, text: &str) -> Result<()> {
@@ -252,7 +266,7 @@ pub fn write_ignore(repo_path: &str, text: &str) -> Result<()> {
     }
     // A text box gives back plain line ends: a file with Windows ones keeps them.
     let f = root.join(".gitignore");
-    if std::fs::read_to_string(&f).is_ok_and(|old| old.contains("\r\n")) {
+    if ignore_text(&f)?.contains("\r\n") {
         t = t.replace("\r\n", "\n").replace('\n', "\r\n");
     }
     std::fs::write(f, t)?;

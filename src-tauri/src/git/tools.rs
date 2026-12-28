@@ -270,6 +270,28 @@ fn temp_dir() -> Result<PathBuf> {
     Ok(tempfile::Builder::new().prefix("arbor-tool-").tempdir()?.keep())
 }
 
+/// Start a tool that goes on by itself.
+fn start(cmd: &mut std::process::Command, what: &str) -> Result<()> {
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| Error::Msg(format!("Couldn't start {what}: {e}")))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+/// The file `path` was before a commit (or what's staged) renamed it, as it was then.
+fn before_rename(repo: &Repository, path: &str, area: &str) -> Option<Vec<u8>> {
+    let mut diff = if area == "staged" {
+        repo.diff_tree_to_index(Some(&repo.head().ok()?.peel_to_tree().ok()?), None, None).ok()?
+    } else {
+        let c = repo.revparse_single(area).ok()?.peel_to_commit().ok()?;
+        repo.diff_tree_to_tree(Some(&c.parent(0).ok()?.tree().ok()?), Some(&c.tree().ok()?), None).ok()?
+    };
+    diff.find_similar(None).ok()?;
+    let was = diff.deltas().find(|d| d.status() == git2::Delta::Renamed && d.new_file().path() == Some(Path::new(path)))?.old_file().id();
+    Some(repo.find_blob(was).ok()?.content().to_vec())
+}
+
 /// Open the change to `path` in a diff tool. `area`: "unstaged" (index ↔
 /// working tree), "staged" (HEAD ↔ index), or a commit id (parent ↔ commit).
 /// Returns right away; the tool runs on its own.
@@ -289,9 +311,7 @@ pub fn diff(repo_path: &str, path: &str, area: &str, tool: &str, custom: &str) -
                 c.arg(format!("{commit}^!"));
             }
         }
-        c.arg("--").arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        c.spawn().map_err(|e| Error::Msg(format!("Couldn't run git difftool: {e}")))?;
-        return Ok(());
+        return start(c.arg("--").arg(path), "git difftool");
     }
     let dir = temp_dir()?;
     let (local, mut remote) = match area {
@@ -300,7 +320,7 @@ pub fn diff(repo_path: &str, path: &str, area: &str, tool: &str, custom: &str) -
             (temp_copy(&dir, path, "INDEX", &old)?, super::in_workdir(&root, path)?)
         }
         "staged" => {
-            let old = blob_at(&repo, "HEAD", path).unwrap_or_default();
+            let old = blob_at(&repo, "HEAD", path).or_else(|| before_rename(&repo, path, area)).unwrap_or_default();
             let new = index_blob(&repo, path, 0).unwrap_or_default();
             (temp_copy(&dir, path, "HEAD", &old)?, temp_copy(&dir, path, "STAGED", &new)?)
         }
@@ -308,7 +328,7 @@ pub fn diff(repo_path: &str, path: &str, area: &str, tool: &str, custom: &str) -
             let c = repo.revparse_single(commit)?.peel_to_commit()?;
             let short = super::short(c.id());
             let new = blob_at(&repo, commit, path).unwrap_or_default();
-            let old = c.parent(0).ok().and_then(|p| blob_at(&repo, &p.id().to_string(), path)).unwrap_or_default();
+            let old = c.parent(0).ok().and_then(|p| blob_at(&repo, &p.id().to_string(), path)).or_else(|| before_rename(&repo, path, area)).unwrap_or_default();
             (temp_copy(&dir, path, &format!("{short}~"), &old)?, temp_copy(&dir, path, &short, &new)?)
         }
     };
@@ -317,9 +337,7 @@ pub fn diff(repo_path: &str, path: &str, area: &str, tool: &str, custom: &str) -
         remote = temp_copy(&dir, path, "DELETED", b"")?;
     }
     let mut cmd = command(tool, custom, false, &[("$LOCAL", &local), ("$REMOTE", &remote)])?;
-    cmd.current_dir(&root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    cmd.spawn().map_err(|e| Error::Msg(format!("Couldn't start the diff tool: {e}")))?;
-    Ok(())
+    start(cmd.current_dir(&root), "the diff tool")
 }
 
 #[derive(Serialize, Debug)]

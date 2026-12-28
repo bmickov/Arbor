@@ -158,9 +158,7 @@ pub fn state_of(repo: &Repository) -> Result<Option<BisectState>> {
 
 fn checkout_detached(repo: &Repository, id: Oid) -> Result<()> {
     let c = repo.find_commit(id)?;
-    let mut co = git2::build::CheckoutBuilder::new();
-    co.safe();
-    repo.checkout_tree(c.as_object(), Some(&mut co))?;
+    super::checkout_safe(repo, &c)?;
     repo.set_head_detached(id)?;
     Ok(())
 }
@@ -242,11 +240,8 @@ pub fn reset(repo_path: &str) -> Result<()> {
         return Ok(());
     }
     let original = std::fs::read_to_string(repo.path().join("BISECT_START")).unwrap_or_default().trim().to_string();
-    let mut co = git2::build::CheckoutBuilder::new();
-    co.safe();
     if repo.find_branch(&original, git2::BranchType::Local).is_ok() {
-        let target = repo.revparse_single(&format!("refs/heads/{original}"))?;
-        repo.checkout_tree(&target, Some(&mut co))?;
+        super::checkout_safe(&repo, &repo.revparse_single(&format!("refs/heads/{original}"))?.peel_to_commit()?)?;
         repo.set_head(&format!("refs/heads/{original}"))?;
     } else if let Ok(id) = Oid::from_str(&original) {
         checkout_detached(&repo, id)?;

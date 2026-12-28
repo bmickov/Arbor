@@ -130,7 +130,7 @@ fn about_file(dir: &Path, file: &str, blame: bool) -> Result<Request, String> {
         // Compared by where they really are; the repository goes by the name
         // git has for it (on Windows, a "real" path is one few programs take).
         let (folder, root) = (full.parent()?.canonicalize().ok()?, repo.workdir()?.canonicalize().ok()?);
-        let name = folder.join(full.file_name()?).strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/");
+        let name = crate::git::slashes(folder.join(full.file_name()?).strip_prefix(&root).ok()?);
         Some((repo.workdir()?.to_string_lossy().trim_end_matches('/').to_string(), name))
     };
     let (root, name) = inside().ok_or_else(|| format!("{file} isn't in a Git repository."))?;

@@ -86,6 +86,11 @@ pub fn git_message(e: &git2::Error) -> String {
         C::Locked => {
             return "Another Git program is working in this repository (a .git/…lock file exists). Try again in a moment; if no Git program is running, delete the lock file.".into()
         }
+        // "repository path '/srv/x' is not owned by current user"
+        C::Owner => {
+            let dir = m.split('\'').nth(1).unwrap_or("").trim_end_matches('/');
+            return format!("This repository belongs to another user, so git doesn't trust what's in it. If you do, run this in a terminal and try again:\n\ngit config --global --add safe.directory '{dir}'");
+        }
         _ => {}
     }
     // "revspec 'nope' not found" → "Couldn't find 'nope'."
@@ -227,11 +232,44 @@ pub fn first_line(msg: &str) -> String {
     msg.lines().next().unwrap_or("").to_string()
 }
 
-/// Hard-reset HEAD (and its branch) to `target`, updating index and working tree.
+/// Hard-reset HEAD (and its branch) to `target`, updating index and working
+/// tree. What was under way (a merge, a squash) ends with it, as in git.
 pub fn hard_reset_to(repo: &Repository, target: Oid) -> Result<()> {
     let obj = repo.find_object(target, None)?;
-    repo.reset(&obj, git2::ResetType::Hard, None)?;
+    repo.reset(&obj, git2::ResetType::Hard, Some(&mut forced(repo)))?;
+    let _ = std::fs::remove_file(repo.path().join("SQUASH_MSG"));
     Ok(())
+}
+
+/// A checkout that replaces what's there. Where a link has taken the place
+/// of a file, libgit2 would write the file's contents through it, into
+/// whatever it leads to (outside the repository, too): the link goes first,
+/// as with git. Every forced checkout starts from this.
+pub fn forced<'a>(repo: &Repository) -> git2::build::CheckoutBuilder<'a> {
+    let root = repo.workdir().map(std::path::Path::to_path_buf);
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.force().notify_on(git2::CheckoutNotificationType::UPDATED).notify(move |_, path, _, target, there| {
+        let link = |f: &git2::DiffFile| f.mode() == git2::FileMode::Link;
+        if let (Some(root), Some(p), true) = (&root, path, there.is_some_and(|f| link(&f)) && !target.is_some_and(|f| link(&f))) {
+            if let Ok(full) = in_workdir(root, &p.to_string_lossy()) {
+                let _ = std::fs::remove_file(full);
+            }
+        }
+        true
+    });
+    co
+}
+
+/// A path the way git writes it, with forward slashes. (Elsewhere than on
+/// Windows a backslash is a character like any other.)
+pub fn slashes(p: &std::path::Path) -> String {
+    let s = p.to_string_lossy();
+    if cfg!(windows) { s.replace('\\', "/") } else { s.into_owned() }
+}
+
+/// The file at `path` in a tree; None when there's nothing, or a folder.
+pub fn file_in<'t>(tree: &'t git2::Tree, path: &std::path::Path) -> Option<git2::TreeEntry<'t>> {
+    tree.get_path(path).ok().filter(|e| e.kind() != Some(git2::ObjectType::Tree))
 }
 
 /// An index entry for a file in a tree, as `git read-tree` writes it: with no
@@ -249,7 +287,7 @@ pub fn index_entry(path: &std::path::Path, e: &git2::TreeEntry) -> git2::IndexEn
         id: e.id(),
         flags: 0,
         flags_extended: 0,
-        path: path.to_string_lossy().replace('\\', "/").into_bytes(),
+        path: slashes(path).into_bytes(),
     }
 }
 
@@ -291,6 +329,22 @@ pub fn in_the_way(repo: &Repository, mut paths: Vec<String>) -> Error {
     Error::Msg(format!("{what}\n{list}{more}\n\n{how}"))
 }
 
+/// Refuse when files that aren't in Git yet would be overwritten: those of
+/// `to` that are new or different compared with `from`.
+pub fn make_way(repo: &Repository, from: Option<&git2::Tree>, to: &git2::Tree) -> Result<()> {
+    let (Some(root), index) = (repo.workdir(), repo.index()?) else { return Ok(()) };
+    let diff = repo.diff_tree_to_tree(from, Some(to), None)?;
+    let mut blocked = vec![];
+    for d in diff.deltas().filter(|d| d.status() != git2::Delta::Deleted) {
+        let Some(path) = d.new_file().path() else { continue };
+        let there = index.get_path(path, 0).is_none() && root.join(path).symlink_metadata().is_ok();
+        if there && repo.status_file(path).is_ok_and(|s| s.is_wt_new()) {
+            blocked.push(slashes(path));
+        }
+    }
+    if blocked.is_empty() { Ok(()) } else { Err(in_the_way(repo, blocked)) }
+}
+
 /// Move HEAD (and its branch) to `new`, updating index and working tree
 /// with a safe checkout that refuses to overwrite local changes.
 pub fn advance_head(repo: &Repository, new: Oid, reflog: &str) -> Result<()> {
@@ -312,6 +366,18 @@ pub fn advance_head(repo: &Repository, new: Oid, reflog: &str) -> Result<()> {
 /// A commit's first line ("" when it can't be decoded).
 pub fn summary(c: &git2::Commit) -> String {
     c.summary().ok().flatten().unwrap_or("").to_string()
+}
+
+/// Write a file beside the old one and move it over it, so a crash halfway
+/// can't leave half a file.
+pub fn write_whole(file: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let dir = file.parent().unwrap_or(std::path::Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(bytes)?;
+    tmp.persist(file).map_err(|e| e.error)?;
+    Ok(())
 }
 
 /// Where Arbor keeps its settings (`~/.config/arbor`). `ARBOR_CONFIG_DIR`

@@ -1865,14 +1865,27 @@ fn external_tools_get_the_right_files() {
     r.write("f.txt", "edited\n");
     let dest = tempfile::tempdir().unwrap();
     let copy = dest.path().join("old.txt");
-    git::tools::diff(&r.path, "f.txt", "unstaged", "custom", &format!("cp $LOCAL '{}'", copy.display())).unwrap();
-    for _ in 0..50 {
-        if copy.exists() {
-            break;
+    let old_side = |path: &str, area: &str| {
+        let _ = std::fs::remove_file(&copy);
+        let done = dest.path().join("done");
+        let _ = std::fs::remove_file(&done);
+        git::tools::diff(&r.path, path, area, "custom", &format!("sh -c 'cp \"$0\" \"$1\"; touch \"$2\"' $LOCAL '{}' '{}'", copy.display(), done.display())).unwrap();
+        for _ in 0..100 {
+            if done.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "mine\n");
+        std::fs::read_to_string(&copy).unwrap()
+    };
+    assert_eq!(old_side("f.txt", "unstaged"), "mine\n");
+    // Renamed: what it was under its old name.
+    r.write("long.txt", &lines(20));
+    r.commit_all("long");
+    r.git(&["mv", "long.txt", "new.txt"]);
+    assert_eq!(old_side("new.txt", "staged"), lines(20));
+    r.commit_all("renamed");
+    assert_eq!(old_side("new.txt", r.git(&["rev-parse", "HEAD"]).trim()), lines(20));
     assert!(git::tools::diff(&r.path, "f.txt", "unstaged", "custom", "").is_err());
     assert!(git::tools::list().iter().any(|t| t.id == "meld"));
 }
@@ -2119,7 +2132,8 @@ fn a_new_repository_reads_cleanly_and_errors_read_well() {
     let e = git::stash::snapshot(&p, None).unwrap_err().to_string();
     assert!(e.contains("first commit"), "{e}");
     // libgit2's own errors lose their "; class=…; code=…" tail.
-    let e = git::stash::save(&p, None, true, false, false).unwrap_err().to_string();
+    assert!(git::stash::save(&p, None, true, false, false).unwrap_err().to_string().contains("first commit"));
+    let e = git::branches::between_head_and(&p, "x").unwrap_err().to_string();
     assert!(!e.contains("class=") && !e.contains("code="), "{e}");
     assert!(e.starts_with("This repository has no commits yet"), "{e}");
     let e = git::log::commit_info(&p, "0123456789abcdef0123456789abcdef01234567").unwrap_err().to_string();
@@ -3998,4 +4012,570 @@ fn counting_every_branch_at_once_agrees_with_one_by_one() {
         let one_by_one: Vec<_> = tips.iter().map(|t| repo.graph_ahead_behind(*t, all[base]).unwrap()).collect();
         assert_eq!(git::log::ahead_behind_all(&repo, all[base], tips), one_by_one);
     }
+}
+
+/// A link where the repository has a file: going back to the file replaces
+/// the link, and never writes through it to what it leads to.
+#[cfg(unix)]
+#[test]
+fn nothing_is_written_through_a_link() {
+    let outside = tempfile::tempdir().unwrap();
+    let precious = outside.path().join("precious");
+    type Op = fn(&str) -> git::Result<()>;
+    let ops: [(&str, Op); 5] = [
+        ("stash", |p| git::stash::save(p, None, false, false, false)),
+        ("stash a file", |p| git::stash::save_paths(p, None, false, false, false, &["a".to_string()])),
+        ("reset", |p| git::commit::reset(p, &git2::Repository::open(p).unwrap().head().unwrap().target().unwrap().to_string(), "hard")),
+        ("abort", git::merge::abort),
+        ("restore", |p| git::files::restore_file(p, "HEAD", "a")),
+    ];
+    for staged in [false, true] {
+        for (name, op) in ops {
+            std::fs::write(&precious, "precious\n").unwrap();
+            let r = Repo::new();
+            r.write("a", "ours\n");
+            r.commit_all("one");
+            let a = Path::new(&r.path).join("a");
+            std::fs::remove_file(&a).unwrap();
+            std::os::unix::fs::symlink(&precious, &a).unwrap();
+            if staged {
+                r.git(&["add", "a"]);
+            }
+            op(&r.path).unwrap();
+            assert_eq!(std::fs::read_to_string(&precious).unwrap(), "precious\n", "{name}, staged: {staged}");
+            assert!(!a.is_symlink(), "{name}, staged: {staged}");
+            assert_eq!(r.read("a"), "ours\n", "{name}, staged: {staged}");
+        }
+    }
+}
+
+#[test]
+fn stashing_and_undoing_it_gives_the_same_changes_back() {
+    type Make = fn(&Repo);
+    let cases: [(&str, Make); 9] = [
+        ("staged new, then changed", |r| {
+            r.write("n", "1\n");
+            r.git(&["add", "n"]);
+            r.write("n", "2\n");
+        }),
+        ("staged new, then deleted", |r| {
+            r.write("n", "1\n");
+            r.git(&["add", "n"]);
+            std::fs::remove_file(Path::new(&r.path).join("n")).unwrap();
+        }),
+        ("out of the index, still on disk", |r| {
+            r.git(&["rm", "-q", "--cached", "a"]);
+        }),
+        ("renamed and changed", |r| {
+            r.git(&["mv", "a", "r"]);
+            r.write("r", "1\nmore\n");
+        }),
+        ("a file became a folder", |r| {
+            std::fs::remove_file(Path::new(&r.path).join("a")).unwrap();
+            r.write("a/x", "in\n");
+            r.git(&["add", "-A"]);
+        }),
+        ("a folder became a file", |r| {
+            std::fs::remove_dir_all(Path::new(&r.path).join("d")).unwrap();
+            r.write("d", "file\n");
+            r.git(&["add", "-A"]);
+        }),
+        ("names that look like patterns", |r| {
+            r.write("[id].tsx", "2\n");
+            r.write("i.tsx", "2\n");
+            r.git(&["add", "[id].tsx"]);
+        }),
+        ("only some staged", |r| {
+            r.write("a", "2\n");
+            r.write("i.tsx", "2\n");
+            r.git(&["add", "a"]);
+        }),
+        ("untracked", |r| r.write("u/v", "2\n")),
+    ];
+    let state = |r: &Repo| (r.git(&["status", "--porcelain", "-uall"]), r.git(&["ls-files", "-s"]), r.git(&["diff"]));
+    for whole in [true, false] {
+        for (name, make) in &cases {
+            let r = Repo::new();
+            for f in ["a", "d/e", "[id].tsx", "i.tsx"] {
+                r.write(f, "1\n");
+            }
+            r.commit_all("one");
+            make(&r);
+            let before = state(&r);
+            let st = git::status::status(&r.path).unwrap();
+            let paths: Vec<String> = if whole { vec![] } else { st.staged.iter().chain(&st.unstaged).map(|f| f.path.clone()).collect() };
+            git::stash::save_paths(&r.path, None, true, false, false, &paths).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(r.git(&["status", "--porcelain", "-uall"]), "", "{name}, whole: {whole}");
+            git::undo::undo(&r.path).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(state(&r), before, "{name}, whole: {whole}");
+        }
+    }
+    // Deleted in the index and changed on disk, without asking for untracked files.
+    let r = Repo::new();
+    r.write("a", "1\n");
+    r.commit_all("one");
+    r.git(&["rm", "-q", "--cached", "a"]);
+    r.write("a", "changed\n");
+    let before = state(&r);
+    git::stash::save(&r.path, None, false, false, false).unwrap();
+    assert_eq!((r.read("a").as_str(), r.git(&["status", "--porcelain"]).as_str()), ("1\n", ""));
+    git::undo::undo(&r.path).unwrap();
+    assert_eq!(state(&r), before);
+    // A repository inside this one stays where it is.
+    let r = Repo::new();
+    r.write("a", "1\n");
+    r.commit_all("one");
+    r.write("inner/file", "theirs\n");
+    git_in(&r.path, &["init", "-q", "inner"]);
+    r.write("a", "2\n");
+    git::stash::save(&r.path, None, true, false, false).unwrap();
+    assert_eq!((r.read("a").as_str(), r.read("inner/file").as_str()), ("1\n", "theirs\n"));
+    // One of two changed files, with the other one staged.
+    let r = Repo::new();
+    r.write("a", "1\n");
+    r.write("b", "1\n");
+    r.commit_all("one");
+    r.write("a", "2\n");
+    r.write("b", "2\n");
+    r.git(&["add", "a"]);
+    let before = state(&r);
+    git::stash::save_paths(&r.path, None, true, false, false, &["b".to_string()]).unwrap();
+    git::undo::undo(&r.path).unwrap();
+    assert_eq!(state(&r), before);
+    // The same, with only the mode staged.
+    #[cfg(unix)]
+    {
+        let r = Repo::new();
+        r.write("a", "1\n");
+        r.write("b", "1\n");
+        r.commit_all("one");
+        std::fs::set_permissions(Path::new(&r.path).join("a"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        r.git(&["add", "a"]);
+        r.write("b", "2\n");
+        let before = state(&r);
+        git::stash::save_paths(&r.path, None, true, false, false, &["b".to_string()]).unwrap();
+        git::undo::undo(&r.path).unwrap();
+        assert_eq!(state(&r), before);
+    }
+    // A file staged and changed again, keeping what's staged.
+    r.write("a", "3\n");
+    let before = state(&r);
+    git::stash::save(&r.path, None, true, true, false).unwrap();
+    assert_eq!(r.read("a"), "2\n");
+    git::undo::undo(&r.path).unwrap();
+    assert_eq!(state(&r), before);
+}
+
+#[test]
+fn applying_a_stash_says_when_it_conflicts() {
+    let r = Repo::new();
+    r.write("a", "1\n");
+    r.commit_all("one");
+    r.write("a", "stashed\n");
+    git::stash::save(&r.path, None, true, false, false).unwrap();
+    r.write("a", "2\n");
+    r.commit_all("two");
+    for apply in [git::stash::apply, |p: &str, i| git::stash::pop(p, i, false)] {
+        assert!(apply(&r.path, 0).unwrap_err().to_string().contains("conflict"));
+        assert_eq!(git::status::status(&r.path).unwrap().conflicted.len(), 1);
+        // Undo goes back to before it, and the stash is still there.
+        git::undo::undo(&r.path).unwrap();
+        assert_eq!((r.git(&["status", "--porcelain"]).as_str(), r.read("a").as_str()), ("", "2\n"));
+        assert_eq!(git::stash::list(&r.path).unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn a_branch_that_cant_be_checked_out_isnt_left_behind() {
+    let r = Repo::new();
+    r.write("a", "1\n");
+    r.commit_all("one");
+    r.write("a", "2\n");
+    r.commit_all("two");
+    r.write("a", "mine\n");
+    let undoable = git::undo::list(&r.path).unwrap().len();
+    let make = || git::branches::create_branch(&r.path, "old", Some("HEAD~1"), true);
+    assert!(make().unwrap_err().to_string().contains("would be overwritten"));
+    assert_eq!(r.git(&["branch", "--list", "old"]), "");
+    assert_eq!(git::undo::list(&r.path).unwrap().len(), undoable);
+    // With the changes put aside, the same works.
+    git::stash::save(&r.path, None, true, false, true).unwrap();
+    make().unwrap();
+    assert_eq!(r.read("a"), "1\n");
+}
+
+#[test]
+fn staging_a_line_after_one_without_a_newline() {
+    let r = Repo::new();
+    r.write("a", "one\ntwo");
+    r.commit_all("one");
+    r.write("a", "one\nzwei\n");
+    let fd = git::diff::unstaged_file(&r.path, "a", s()).unwrap().unwrap();
+    git::patch::stage_lines(&r.path, "a", &[pick(&fd, 0, &["zwei"])], s(), None).unwrap();
+    assert_eq!(r.staged_content("a"), "one\ntwo\nzwei\n");
+}
+
+#[test]
+fn unstaging_a_name_with_brackets_leaves_the_others_staged() {
+    let r = Repo::new();
+    for f in ["[id].tsx", "i.tsx", "x"] {
+        r.write(f, "1\n");
+    }
+    r.commit_all("one");
+    for f in ["[id].tsx", "i.tsx"] {
+        r.write(f, "2\n");
+    }
+    r.git(&["rm", "-q", "--cached", "x"]);
+    r.git(&["add", "[id].tsx", "i.tsx"]);
+    git::patch::unstage_files(&r.path, &["[id].tsx".to_string()]).unwrap();
+    assert_eq!(r.git(&["diff", "--cached", "--name-only"]), "i.tsx\nx\n");
+    git::patch::unstage_files(&r.path, &["x".to_string()]).unwrap();
+    assert_eq!(r.git(&["diff", "--cached", "--name-only"]), "i.tsx\n");
+}
+
+/// "main" and "x" both changed a.txt, and x changed b.txt too.
+fn in_a_conflicted_merge() -> Repo {
+    let r = Repo::new();
+    r.write("a.txt", "1\n");
+    r.write("b.txt", "1\n");
+    r.commit_all("one");
+    r.git(&["checkout", "-q", "-b", "x"]);
+    r.write("a.txt", "x\n");
+    r.write("b.txt", "x\n");
+    r.commit_all("theirs");
+    r.git(&["checkout", "-q", "main"]);
+    r.write("a.txt", "main\n");
+    r.commit_all("ours");
+    assert_eq!(git::merge::merge(&r.path, "x", false).unwrap().result, "conflicts");
+    r
+}
+
+#[test]
+fn unstaging_everything_keeps_the_merge_going() {
+    let r = in_a_conflicted_merge();
+    git::patch::unstage_all(&r.path).unwrap();
+    let st = git::status::status(&r.path).unwrap();
+    assert_eq!((st.state, st.staged.len(), st.conflicted.len(), st.unstaged.len()), ("merge", 0, 1, 1));
+    // Finished as usual, it's still a merge.
+    r.write("a.txt", "both\n");
+    git::patch::stage_all(&r.path).unwrap();
+    git::patch::unstage_all(&r.path).unwrap();
+    git::patch::stage_all(&r.path).unwrap();
+    git::commit::commit(&r.path, "Merge x", false, false).unwrap();
+    assert_eq!(r.git(&["rev-list", "--parents", "-1", "HEAD"]).split_whitespace().count(), 3);
+}
+
+#[test]
+fn the_last_commit_isnt_amended_in_the_middle_of_a_merge() {
+    let r = in_a_conflicted_merge();
+    r.write("a.txt", "both\n");
+    git::patch::stage_all(&r.path).unwrap();
+    let e = git::commit::commit(&r.path, "amended", true, false).unwrap_err().to_string();
+    assert!(e.contains("merge is in progress"), "{e}");
+    assert_eq!(r.subjects()[0], "ours");
+}
+
+#[test]
+fn removing_a_remote_can_be_undone_completely() {
+    let up = Repo::new();
+    up.write("a.txt", "a\n");
+    up.commit_all("one");
+    up.git(&["branch", "feature"]);
+    let r = Repo::new();
+    git::branches::add_remote(&r.path, "origin", &up.path).unwrap();
+    git::remote::fetch(&r.path, None, false, None, None).unwrap();
+    git::branches::checkout_remote(&r.path, "origin/feature", None).unwrap();
+    r.git(&["config", "remote.origin.pushurl", "C:\\somewhere\\\"else\"; # there"]);
+    r.git(&["config", "--add", "remote.origin.fetch", "+refs/pull/*:refs/pull/*"]);
+    let state = || {
+        let mut c: Vec<String> = r.git(&["config", "--local", "--list"]).lines().map(str::to_string).collect();
+        c.sort();
+        (c, r.git(&["for-each-ref"]))
+    };
+    let before = state();
+    git::branches::remove_remote(&r.path, "origin").unwrap();
+    assert!(!r.git(&["for-each-ref"]).contains("refs/remotes/"));
+    git::undo::undo(&r.path).unwrap();
+    assert_eq!(state(), before);
+}
+
+#[test]
+fn renaming_a_branch_keeps_what_is_stacked_on_it() {
+    let r = Repo::new();
+    r.write("a", "a\n");
+    r.commit_all("one");
+    git::branches::create_branch(&r.path, "below", None, false).unwrap();
+    git::branches::create_branch(&r.path, "above", Some("below"), false).unwrap();
+    git::stack::set_parent(&r.path, "above", Some("below")).unwrap();
+    let parent = || git::stack::list(&r.path).unwrap().iter().find(|s| s.branch == "above").map(|s| s.parent.clone());
+    git::branches::rename_branch(&r.path, "below", "base/work").unwrap();
+    assert_eq!(parent().as_deref(), Some("base/work"));
+    git::undo::undo(&r.path).unwrap();
+    assert_eq!(parent().as_deref(), Some("below"));
+}
+
+#[test]
+fn a_worktree_that_cant_be_made_leaves_no_branch() {
+    let r = Repo::new();
+    r.write("a", "a\n");
+    r.commit_all("one");
+    // Its folder would be inside a file.
+    let at = Path::new(&r.path).join("a").join("wt");
+    assert!(git::worktree::add(&r.path, &at.to_string_lossy(), "new", true, None).is_err());
+    assert_eq!(r.git(&["branch", "--list", "new"]), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unusual_gitignore_is_left_alone() {
+    let r = Repo::new();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let rc = elsewhere.path().join("rc");
+    std::fs::write(&rc, "rc\n").unwrap();
+    let f = Path::new(&r.path).join(".gitignore");
+    // A link, which git doesn't follow, and one in another encoding.
+    std::os::unix::fs::symlink(&rc, &f).unwrap();
+    assert!(git::files::ignore(&r.path, "*.log").is_err() && git::insight::write_ignore(&r.path, "x").is_err());
+    assert_eq!(std::fs::read_to_string(&rc).unwrap(), "rc\n");
+    std::fs::remove_file(&f).unwrap();
+    std::fs::write(&f, b"# caf\xe9\n*.tmp\n").unwrap();
+    assert!(git::files::ignore(&r.path, "*.log").is_err() && git::insight::read_ignore(&r.path).is_err());
+    assert_eq!(std::fs::read(&f).unwrap(), b"# caf\xe9\n*.tmp\n");
+}
+
+/// (Not on a Mac, whose file system refuses such names.)
+#[cfg(target_os = "linux")]
+#[test]
+fn names_that_arent_utf8_are_listed() {
+    use std::os::unix::ffi::OsStrExt;
+    let r = Repo::new();
+    r.write("a", "a\n");
+    r.commit_all("one");
+    std::fs::write(Path::new(&r.path).join(std::ffi::OsStr::from_bytes(b"caf\xe9.txt")), "x\n").unwrap();
+    assert_eq!(git::status::status(&r.path).unwrap().unstaged[0].path, "caf\u{fffd}.txt");
+    git::patch::stage_all(&r.path).unwrap();
+    git::commit::commit(&r.path, "two", false, false).unwrap();
+    let names: Vec<String> = git::tree::tree_at(&r.path, "HEAD").unwrap().into_iter().map(|e| e.path).collect();
+    assert_eq!(names, ["a", "caf\u{fffd}.txt"]);
+}
+
+/// Staging, unstaging and discarding a line of a file, whatever it's called.
+#[test]
+fn picked_lines_in_files_with_unusual_names() {
+    let mut names = vec!["plain.txt", "with space.txt", " leading", "dir b/c d.txt", "b/x b/y.txt", "n\u{e4}me.txt", "x[1].txt", "-dash"];
+    if cfg!(not(windows)) {
+        names.extend(["trailing ", "k*.txt", "tab\there", "quote\".txt", "back\\slash", "new\nline"]);
+    }
+    for name in names {
+        for new in [false, true] {
+            let r = Repo::new();
+            r.write("other", "1\n");
+            if !new {
+                r.write(name, "1\n2\n");
+            }
+            r.commit_all("one");
+            r.write(name, "1\nfirst\n2\nsecond\n");
+            let fd = git::diff::unstaged_file(&r.path, name, s()).unwrap().unwrap();
+            git::patch::stage_lines(&r.path, name, &[pick(&fd, 0, &["first"])], s(), None).unwrap_or_else(|e| panic!("{name:?}, new: {new}: {e}"));
+            assert_eq!(r.staged_content(name), if new { "first\n" } else { "1\nfirst\n2\n" }, "{name:?}");
+            if new {
+                continue;
+            }
+            let fd = git::diff::unstaged_file(&r.path, name, s()).unwrap().unwrap();
+            git::patch::discard_lines(&r.path, name, &[pick(&fd, 0, &["second"])], s(), None).unwrap_or_else(|e| panic!("{name:?}: {e}"));
+            assert_eq!(r.read(name), "1\nfirst\n2\n", "{name:?}");
+            let fd = git::diff::staged_file(&r.path, name, None, s()).unwrap().unwrap();
+            git::patch::unstage_lines(&r.path, name, None, &[pick(&fd, 0, &["first"])], s(), None).unwrap_or_else(|e| panic!("{name:?}: {e}"));
+            assert_eq!(r.staged_content(name), "1\n2\n", "{name:?}");
+        }
+    }
+}
+
+/// Both branches renamed the same file, each its own way: every name it had
+/// is in conflict, and a side is picked for one after the other.
+#[test]
+fn conflicts_over_a_rename_are_resolved_one_by_one() {
+    for side in ["ours", "theirs"] {
+        let r = Repo::new();
+        r.write("a.txt", &lines(20));
+        r.commit_all("one");
+        r.git(&["checkout", "-q", "-b", "x"]);
+        r.git(&["mv", "a.txt", "theirs.txt"]);
+        r.commit_all("theirs");
+        r.git(&["checkout", "-q", "main"]);
+        r.git(&["mv", "a.txt", "ours.txt"]);
+        r.commit_all("ours");
+        let m = git::merge::merge(&r.path, "x", false).unwrap();
+        assert_eq!(m.result, "conflicts");
+        for f in &m.conflicts {
+            git::patch::resolve_conflict(&r.path, f, side).unwrap_or_else(|e| panic!("{side} of {f}: {e}"));
+        }
+        assert_eq!(r.git(&["ls-files"]), format!("{side}.txt\n"));
+        assert_eq!(r.git(&["status", "--porcelain"]).lines().filter(|l| !l.starts_with(['A', 'D', 'R'])).count(), 0);
+    }
+}
+
+#[test]
+fn skipping_a_commit_with_unresolved_conflicts() {
+    let r = Repo::new();
+    r.write("a.txt", "1\n");
+    r.write("b.txt", "1\n");
+    r.commit_all("one");
+    r.git(&["checkout", "-q", "-b", "topic"]);
+    // Changed there, deleted here; then another conflict after it.
+    r.write("a.txt", "topic\n");
+    r.commit_all("changes a");
+    r.write("b.txt", "topic\n");
+    r.commit_all("changes b");
+    r.write("c.txt", "topic\n");
+    r.commit_all("adds c");
+    r.git(&["checkout", "-q", "main"]);
+    r.git(&["rm", "-q", "a.txt"]);
+    r.write("b.txt", "main\n");
+    r.commit_all("main");
+    r.git(&["checkout", "-q", "topic"]);
+    assert_eq!(git::rebase::rebase(&r.path, "main").unwrap().result, "conflicts");
+    assert_eq!(git::rebase::skip_rebase(&r.path).unwrap().result, "conflicts");
+    assert_eq!(git::rebase::skip_rebase(&r.path).unwrap().result, "rebased");
+    assert_eq!(r.subjects()[..2], ["adds c", "main"]);
+    assert_eq!(r.git(&["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_merge_among_picked_commits_is_refused_before_anything_moves() {
+    let r = in_a_conflicted_merge();
+    r.write("a.txt", "both\n");
+    git::patch::stage_all(&r.path).unwrap();
+    git::commit::commit(&r.path, "Merge x", false, false).unwrap();
+    let merge = r.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let theirs = r.git(&["rev-parse", "x"]).trim().to_string();
+    r.git(&["checkout", "-q", "-b", "other", "HEAD~1"]);
+    let e = git::rebase::apply_commits(&r.path, &[theirs, merge], false).unwrap_err().to_string();
+    assert!(e.contains("is a merge commit"), "{e}");
+    assert_eq!((r.git(&["status", "--porcelain"]).as_str(), r.git(&["branch", "--show-current"]).as_str()), ("", "other\n"));
+}
+
+#[test]
+fn a_snapshot_keeps_a_file_that_was_taken_out_of_the_index() {
+    let r = Repo::new();
+    r.write("a.txt", "1\n");
+    r.commit_all("one");
+    r.git(&["rm", "-q", "--cached", "a.txt"]);
+    r.write("a.txt", "2\n");
+    let before = r.git(&["status", "--porcelain"]);
+    git::stash::snapshot(&r.path, Some("here")).unwrap();
+    let id = git::stash::list(&r.path).unwrap()[0].oid.clone();
+    r.write("a.txt", "3\n");
+    git::stash::restore_snapshot(&r.path, &id).unwrap();
+    assert_eq!((r.read("a.txt").as_str(), r.git(&["status", "--porcelain"])), ("2\n", before));
+}
+
+/// Lines picked while whitespace is ignored: only those, and what's hidden
+/// stays as it was.
+#[test]
+fn picking_lines_while_whitespace_is_ignored() {
+    let quiet = DiffSettings { ignore_whitespace: Some(true), ..s() };
+    let r = Repo::new();
+    r.write("a", "one\n  two\nthree\nfour\nfive\n");
+    r.commit_all("one");
+    let now = "one\n    two\nthree\nnew\nfour\nnewer\nfive\n";
+    r.write("a", now);
+    let fd = git::diff::unstaged_file(&r.path, "a", quiet).unwrap().unwrap();
+    git::patch::stage_lines(&r.path, "a", &[pick(&fd, 0, &["newer"])], quiet, Some(&fd.stamp)).unwrap();
+    assert_eq!(r.staged_content("a"), "one\n  two\nthree\nfour\nnewer\nfive\n");
+    // All that's shown isn't all there is.
+    let fd = git::diff::unstaged_file(&r.path, "a", quiet).unwrap().unwrap();
+    git::patch::stage_lines(&r.path, "a", &[pick(&fd, 0, &["new"])], quiet, Some(&fd.stamp)).unwrap();
+    assert_eq!(r.staged_content("a"), "one\n  two\nthree\nnew\nfour\nnewer\nfive\n");
+    let fd = git::diff::staged_file(&r.path, "a", None, quiet).unwrap().unwrap();
+    git::patch::unstage_lines(&r.path, "a", None, &[pick(&fd, 0, &["newer"])], quiet, Some(&fd.stamp)).unwrap();
+    assert_eq!(r.staged_content("a"), "one\n  two\nthree\nnew\nfour\nfive\n");
+    let fd = git::diff::unstaged_file(&r.path, "a", quiet).unwrap().unwrap();
+    git::patch::discard_lines(&r.path, "a", &[pick(&fd, 0, &["newer"])], quiet, Some(&fd.stamp)).unwrap();
+    assert_eq!(r.read("a"), now.replace("newer\n", ""));
+}
+
+/// Discarding many files at once is one checkout, not one for each.
+#[test]
+fn discarding_many_files_at_once() {
+    let r = Repo::new();
+    let names: Vec<String> = (0..300).map(|i| format!("dir{}/f{i}", i % 7)).collect();
+    for n in &names {
+        r.write(n, "before\n");
+    }
+    r.commit_all("one");
+    for (i, n) in names.iter().enumerate() {
+        match i % 3 {
+            0 => std::fs::remove_file(Path::new(&r.path).join(n)).unwrap(),
+            _ => r.write(n, "after\n"),
+        }
+    }
+    r.write("new", "new\n");
+    let mut all = names.clone();
+    all.push("new".into());
+    git::patch::discard_files(&r.path, &all).unwrap();
+    assert_eq!(r.git(&["status", "--porcelain"]), "");
+    git::undo::undo(&r.path).unwrap();
+    assert_eq!(r.git(&["status", "--porcelain"]).lines().count(), 301);
+    assert_eq!(r.read(&names[1]), "after\n");
+}
+
+#[test]
+fn discarding_a_deleted_file_spares_the_folder_in_its_place() {
+    let r = Repo::new();
+    r.write("a", "1\n");
+    r.commit_all("one");
+    std::fs::remove_file(Path::new(&r.path).join("a")).unwrap();
+    r.write("a/new", "not saved anywhere\n");
+    let e = git::patch::discard_files(&r.path, &["a".to_string()]).unwrap_err().to_string();
+    assert!(e.contains("folder called a"), "{e}");
+    assert_eq!(r.read("a/new"), "not saved anywhere\n");
+    // Both together: fine, and Undo brings the new file back.
+    git::patch::discard_files(&r.path, &["a".to_string(), "a/new".to_string()]).unwrap();
+    assert_eq!((r.read("a").as_str(), r.git(&["status", "--porcelain"]).as_str()), ("1\n", ""));
+    git::undo::undo(&r.path).unwrap();
+    assert_eq!(r.read("a/new"), "not saved anywhere\n");
+}
+
+/// Files that aren't in Git yet, where a pick or a rebase wants to put its
+/// own: they're named, nothing is overwritten, and nothing has moved.
+#[test]
+fn untracked_files_are_safe_from_picks_and_rebases() {
+    let r = Repo::new();
+    r.write("a.txt", "1\n");
+    r.write("b.txt", "1\n");
+    r.commit_all("one");
+    r.git(&["checkout", "-q", "-b", "topic"]);
+    r.write("b.txt", "topic\n");
+    r.commit_all("changes b");
+    let picked = r.git(&["rev-parse", "HEAD"]).trim().to_string();
+    r.write("a.txt", "topic\n");
+    r.commit_all("changes a");
+    r.write("later.txt", "topic\n");
+    r.commit_all("adds later");
+    r.git(&["checkout", "-q", "main"]);
+    r.git(&["rm", "-q", "b.txt"]);
+    r.write("a.txt", "main\n");
+    r.commit_all("without b");
+    // b.txt is gone here, and there's a new one of that name.
+    r.write("b.txt", "mine\n");
+    let refused = |e: git::Error, name: &str| assert!(e.to_string().contains("isn't in Git yet") && e.to_string().contains(name), "{e}");
+    refused(git::commit::cherry_pick(&r.path, &picked).map(|_| ()).unwrap_err(), "b.txt");
+    refused(git::rebase::apply_commits(&r.path, &[picked.clone(), picked], false).map(|_| ()).unwrap_err(), "b.txt");
+    assert_eq!((r.read("b.txt").as_str(), r.git(&["branch", "--show-current"]).as_str(), r.git(&["status", "--porcelain"]).as_str()), ("mine\n", "main\n", "?? b.txt\n"));
+
+    // In the middle of a rebase: the last step brings later.txt.
+    std::fs::remove_file(Path::new(&r.path).join("b.txt")).unwrap();
+    r.git(&["checkout", "-q", "topic"]);
+    assert_eq!(git::rebase::rebase(&r.path, "main").unwrap().result, "conflicts");
+    assert_eq!(git::rebase::skip_rebase(&r.path).unwrap().result, "conflicts");
+    r.write("later.txt", "mine\n");
+    git::patch::resolve_conflict(&r.path, "a.txt", "theirs").unwrap();
+    refused(git::rebase::continue_rebase(&r.path).map(|_| ()).unwrap_err(), "later.txt");
+    assert_eq!(r.read("later.txt"), "mine\n");
+    // Out of the way, and it goes on.
+    std::fs::rename(Path::new(&r.path).join("later.txt"), Path::new(&r.path).join("kept.txt")).unwrap();
+    assert_eq!(git::rebase::continue_rebase(&r.path).unwrap().result, "rebased");
+    assert_eq!((r.read("later.txt").as_str(), r.read("kept.txt").as_str(), r.read("a.txt").as_str()), ("topic\n", "mine\n", "topic\n"));
+    assert_eq!(r.subjects()[..3], ["adds later", "changes a", "without b"]);
 }

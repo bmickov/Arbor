@@ -2,7 +2,7 @@
 
 use super::undo::{self, Action};
 use super::{err, is_clean, open, short, signature, Error, Result};
-use git2::{Oid, Repository, StashApplyOptions, StashFlags};
+use git2::{Oid, Repository, StashApplyOptions};
 use serde::Serialize;
 
 #[derive(Serialize, Debug)]
@@ -108,27 +108,10 @@ pub fn save(repo_path: &str, message: Option<&str>, include_untracked: bool, kee
 
 /// Stash changes, only in `paths` when given (like `git stash push -- paths`).
 pub fn save_paths(repo_path: &str, message: Option<&str>, include_untracked: bool, keep_index: bool, quiet: bool, paths: &[String]) -> Result<()> {
-    let mut repo = open(repo_path)?;
+    let repo = open(repo_path)?;
     let sig = signature(&repo)?;
     let msg = message.filter(|m| !m.trim().is_empty());
-    let id = if paths.is_empty() {
-        let mut flags = StashFlags::DEFAULT;
-        if include_untracked {
-            flags |= StashFlags::INCLUDE_UNTRACKED;
-        }
-        if keep_index {
-            flags |= StashFlags::KEEP_INDEX;
-        }
-        repo.stash_save2(&sig, msg, Some(flags)).map_err(|e| {
-            if e.code() == git2::ErrorCode::NotFound {
-                Error::Msg("There are no local changes to stash.".into())
-            } else {
-                e.into()
-            }
-        })?
-    } else {
-        save_partial(&repo, repo_path, &sig, msg, include_untracked, keep_index, paths)?
-    };
+    let id = save_changes(&repo, repo_path, &sig, msg, include_untracked, keep_index, paths)?;
     let label = match (msg, paths.len()) {
         (Some(m), _) => format!("Stash \"{m}\""),
         (None, 0) => "Stash changes".to_string(),
@@ -141,18 +124,62 @@ pub fn save_paths(repo_path: &str, message: Option<&str>, include_untracked: boo
     Ok(())
 }
 
-/// Stash only the changes in `paths` (files or folders), as
+/// Stash the changes in `paths` (files or folders; none: all of them), as
 /// `git stash push -- paths` does, leaving every other change alone.
 ///
-/// libgit2 can do this, but it puts every untracked file in the stash, takes
-/// seconds with a few thousand paths, and resets the whole working tree, so
-/// the stash commits are built here (as `snapshot` does) and then just the
-/// chosen files are put back as they are at HEAD.
-fn save_partial(repo: &Repository, repo_path: &str, sig: &git2::Signature, msg: Option<&str>, include_untracked: bool, keep_index: bool, paths: &[String]) -> Result<Oid> {
+/// libgit2 can do this, but it writes through links that took a file's
+/// place, leaves some staged deletions behind, puts every untracked file in
+/// a partial stash, and takes seconds with a few thousand paths. So the stash
+/// commits are built here (as `snapshot` does) and then just the changed
+/// files are put back as they are at HEAD.
+fn save_changes(repo: &Repository, repo_path: &str, sig: &git2::Signature, msg: Option<&str>, include_untracked: bool, keep_index: bool, paths: &[String]) -> Result<Oid> {
+    let Some(made) = stash_commit(repo, repo_path, sig, msg, include_untracked, paths)? else {
+        return err("There are no local changes to stash.");
+    };
+    restore_entry(repo, made.id, &made.message)?;
+    // Now take the chosen changes out: the index back to HEAD for those
+    // files (unless keeping the index), the files back to match it.
+    let head_tree = repo.head()?.peel_to_tree()?;
+    let mut index = repo.index()?;
+    let root = repo.workdir().ok_or_else(|| Error::Msg("This repository has no working tree.".into()))?;
+    if !keep_index {
+        for p in &made.staged {
+            let path = std::path::Path::new(p);
+            match super::file_in(&head_tree, path) {
+                Some(t) => index.add(&super::index_entry(path, &t))?,
+                None => {
+                    let _ = index.remove_path(path);
+                }
+            }
+        }
+        index.write()?;
+    }
+    for p in &made.untracked {
+        remove_file(root, p);
+    }
+    let mut back: Vec<String> = made.staged.into_iter().chain(made.worktree).collect();
+    back.sort();
+    back.dedup();
+    put_files_back(repo, &mut index, &back)?;
+    Ok(made.id)
+}
+
+/// What `stash_commit` put in a stash.
+struct Made {
+    id: Oid,
+    message: String,
+    staged: Vec<String>,
+    worktree: Vec<String>,
+    untracked: Vec<String>,
+}
+
+/// Build a stash's commits, as `git stash create` does: nothing in the
+/// working tree or the index changes. None when there's nothing to put in it.
+fn stash_commit(repo: &Repository, repo_path: &str, sig: &git2::Signature, msg: Option<&str>, include_untracked: bool, paths: &[String]) -> Result<Option<Made>> {
     if super::unborn(repo) {
         return err("Stashing needs a first commit to compare your changes with. Make the first commit, then try again.");
     }
-    let mut index = repo.index()?;
+    let index = repo.index()?;
     if index.has_conflicts() {
         return err("Some files still have conflicts. Resolve them (or abort the merge) first.");
     }
@@ -164,9 +191,10 @@ fn save_partial(repo: &Repository, repo_path: &str, sig: &git2::Signature, msg: 
 
     // What changed among the chosen paths. A chosen file that was staged as
     // a rename brings the file it was renamed from along.
-    let chosen = chooser(paths);
+    let some = chooser(paths);
+    let chosen = |p: &str| paths.is_empty() || some(p);
     let mut so = git2::StatusOptions::new();
-    so.include_untracked(true).recurse_untracked_dirs(true).include_ignored(false).exclude_submodules(true).renames_head_to_index(true);
+    so.include_untracked(include_untracked || !paths.is_empty()).recurse_untracked_dirs(true).include_ignored(false).renames_head_to_index(true);
     let mut staged: Vec<String> = vec![];
     let mut worktree: Vec<String> = vec![];
     let mut untracked: Vec<String> = vec![];
@@ -181,12 +209,25 @@ fn save_partial(repo: &Repository, repo_path: &str, sig: &git2::Signature, msg: 
         if !chosen(path) && !renamed.as_ref().is_some_and(|(n, o)| chosen(n) || chosen(o)) {
             continue;
         }
-        let st = e.status();
+        let mut st = e.status();
         if st.contains(git2::Status::WT_NEW) {
-            if include_untracked {
-                untracked.push(path.to_string());
+            // A repository of its own inside this one: git leaves it be, too.
+            if path.ends_with('/') {
+                continue;
             }
-            continue;
+            if head_tree.get_path(std::path::Path::new(path)).is_err() {
+                if include_untracked {
+                    untracked.push(path.to_string());
+                }
+                continue;
+            }
+            // Taken out of the index and kept on disk: still HEAD's file.
+            st |= git2::Status::WT_MODIFIED;
+        }
+        // A submodule's own changes stay in it, as with git; which commit of
+        // it is staged is this repository's business.
+        if index.get_path(std::path::Path::new(path), 0).is_some_and(|e| e.mode == 0o160000) {
+            st &= !(git2::Status::WT_MODIFIED | git2::Status::WT_TYPECHANGE | git2::Status::WT_DELETED);
         }
         if st.intersects(git2::Status::INDEX_NEW | git2::Status::INDEX_MODIFIED | git2::Status::INDEX_DELETED | git2::Status::INDEX_RENAMED | git2::Status::INDEX_TYPECHANGE) {
             match &renamed {
@@ -201,8 +242,13 @@ fn save_partial(repo: &Repository, repo_path: &str, sig: &git2::Signature, msg: 
             worktree.push(renamed.as_ref().map(|(n, _)| n.clone()).unwrap_or_else(|| path.to_string()));
         }
     }
+    // Staged as deleted, but there (again) on disk: that's a change to keep too.
+    let on_disk = |p: &String| root.join(p).symlink_metadata().is_ok_and(|m| !m.is_dir());
+    worktree.extend(staged.iter().filter(|p| index.get_path(std::path::Path::new(p), 0).is_none() && on_disk(p)).cloned());
+    worktree.sort();
+    worktree.dedup();
     if staged.is_empty() && worktree.is_empty() && untracked.is_empty() {
-        return err("There are no local changes to stash.");
+        return Ok(None);
     }
 
     // Index commit: HEAD with the chosen files as they're staged.
@@ -235,7 +281,8 @@ fn save_partial(repo: &Repository, repo_path: &str, sig: &git2::Signature, msg: 
     // Working-tree commit: the index commit plus the chosen files as they are on disk.
     let w_tree = scratch("work", Some(i_tree), &|idx| {
         for p in &worktree {
-            if root.join(p).symlink_metadata().is_ok() {
+            // (A folder in a file's place holds files of its own.)
+            if on_disk(p) {
                 idx.add_path(std::path::Path::new(p))?;
             } else {
                 let _ = idx.remove_path(std::path::Path::new(p));
@@ -268,42 +315,27 @@ fn save_partial(repo: &Repository, repo_path: &str, sig: &git2::Signature, msg: 
         None => format!("WIP on {branch}: {head_line}"),
     };
     let w = repo.commit(None, sig, sig, &format!("{message}\n"), &repo.find_tree(w_tree)?, &parents)?;
-    restore_entry(repo, w, &message)?;
+    Ok(Some(Made { id: w, message, staged, worktree, untracked }))
+}
 
-    // Now take the chosen changes out: the index back to HEAD for those
-    // files (unless keeping the index), the files back to match it.
-    if !keep_index {
-        for p in &staged {
-            match head_tree.get_path(std::path::Path::new(p)) {
-                Ok(t) => index.add(&super::index_entry(std::path::Path::new(p), &t))?,
-                Err(_) => {
-                    let _ = index.remove_path(std::path::Path::new(p));
-                }
-            }
-        }
-        index.write()?;
-    }
-    let mut back: Vec<&String> = staged.iter().chain(worktree.iter()).collect();
-    back.sort();
-    back.dedup();
-    let mut co = git2::build::CheckoutBuilder::new();
-    co.force().disable_pathspec_match(true);
+/// Make these files as the index has them, whatever they are now.
+fn put_files_back(repo: &Repository, index: &mut git2::Index, paths: &[String]) -> Result<()> {
+    let root = repo.workdir().ok_or_else(|| Error::Msg("This repository has no working tree.".into()))?;
+    let mut co = super::forced(repo);
+    co.disable_pathspec_match(true);
     let mut any = false;
-    for p in &back {
-        if index.get_path(std::path::Path::new(p.as_str()), 0).is_some() {
+    for p in paths {
+        if index.get_path(std::path::Path::new(p), 0).is_some() {
             co.path(p.as_str());
             any = true;
         } else {
-            remove_file(&root, p);
+            remove_file(root, p);
         }
     }
     if any {
-        repo.checkout_index(Some(&mut index), Some(&mut co))?;
+        repo.checkout_index(Some(index), Some(&mut co))?;
     }
-    for p in &untracked {
-        remove_file(&root, p);
-    }
-    Ok(w)
+    Ok(())
 }
 
 /// Delete a file from the working tree, and the folders it leaves empty.
@@ -334,19 +366,15 @@ fn apply_stash(repo: &mut Repository, index: usize) -> std::result::Result<(), g
         return repo.stash_apply(index, Some(&mut apply_opts()));
     }
     let head_id = repo.head()?.peel_to_commit()?.id();
-    {
-        let head = repo.find_object(head_id, None)?;
-        let paths: Vec<&str> = staged.iter().map(|(p, _)| p.as_str()).collect();
-        repo.reset_default(Some(&head), paths.iter())?;
-    }
+    super::patch::unstage_exactly(repo, &repo.find_commit(head_id)?.tree()?, staged.iter().map(|(p, _)| p.as_str()))?;
     let result = repo.stash_apply(index, Some(&mut apply_opts()));
     let head_tree = repo.find_commit(head_id)?.tree()?;
     let mut idx = repo.index()?;
     for (path, entry) in staged {
         // Where the stash staged the same file, its version wins.
         let mine = idx.get_path(std::path::Path::new(&path), 0);
-        let at_head = head_tree.get_path(std::path::Path::new(&path)).ok().map(|e| e.id());
-        if result.is_ok() && mine.as_ref().map(|e| Some(e.id) != at_head).unwrap_or(false) {
+        let at_head = in_tree(&head_tree, std::path::Path::new(&path));
+        if result.is_ok() && mine.is_some_and(|e| Some((e.id, e.mode)) != at_head) {
             continue;
         }
         match entry {
@@ -360,6 +388,11 @@ fn apply_stash(repo: &mut Repository, index: usize) -> std::result::Result<(), g
     result
 }
 
+/// A file's contents and mode in a tree, as an index entry has them.
+fn in_tree(tree: &git2::Tree, path: &std::path::Path) -> Option<(Oid, u32)> {
+    super::file_in(tree, path).map(|e| (e.id(), e.filemode() as u32))
+}
+
 /// Paths whose index entry differs from HEAD, with that entry (None: deleted in the index).
 fn staged_entries(repo: &Repository) -> std::result::Result<Vec<(String, Option<git2::IndexEntry>)>, git2::Error> {
     let head = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
@@ -367,7 +400,7 @@ fn staged_entries(repo: &Repository) -> std::result::Result<Vec<(String, Option<
     let diff = repo.diff_tree_to_index(head.as_ref(), Some(&index), None)?;
     Ok(diff
         .deltas()
-        .filter_map(|d| d.new_file().path().or(d.old_file().path()).map(|p| p.to_string_lossy().replace('\\', "/")))
+        .filter_map(|d| d.new_file().path().or(d.old_file().path()).map(super::slashes))
         .map(|p| {
             let e = index.get_path(std::path::Path::new(&p), 0);
             (p, e)
@@ -389,12 +422,22 @@ pub fn apply(repo_path: &str, index: usize) -> Result<()> {
     let mut repo = open(repo_path)?;
     let clean = is_clean(&repo)?;
     let (_, msg) = entry_at(&mut repo, index)?;
-    apply_stash(&mut repo, index).map_err(map_apply)?;
+    let applied = apply_stash(&mut repo, index);
+    let conflicted = repo.index()?.has_conflicts();
+    if !conflicted {
+        applied.map_err(map_apply)?;
+    }
     if clean {
         undo::record(&repo, format!("Apply stash \"{}\"", pretty(&msg)), Action::ResetWorktree { expect: undo::worktree_mark(&repo) });
     }
+    if conflicted {
+        return err(CONFLICTED);
+    }
     Ok(())
 }
+
+const CONFLICTED: &str = "The stashed changes conflict with the files in your working copy. \
+     The conflicts are marked in the affected files, and the stash is kept in the list so nothing is lost.";
 
 pub fn pop(repo_path: &str, index: usize, quiet: bool) -> Result<()> {
     let mut repo = open(repo_path)?;
@@ -405,10 +448,10 @@ pub fn pop(repo_path: &str, index: usize, quiet: bool) -> Result<()> {
     let applied = apply_stash(&mut repo, index);
     let conflicted = repo.index()?.has_conflicts();
     if conflicted {
-        return err(
-            "The stashed changes conflict with the files in your working copy. \
-             The conflicts are marked in the affected files, and the stash is kept in the list so nothing is lost.",
-        );
+        if clean && !quiet {
+            undo::record(&repo, format!("Pop stash \"{}\"", pretty(&msg)), Action::ResetWorktree { expect: undo::worktree_mark(&repo) });
+        }
+        return err(CONFLICTED);
     }
     applied.map_err(map_apply)?;
     repo.stash_drop(index)?;
@@ -416,6 +459,38 @@ pub fn pop(repo_path: &str, index: usize, quiet: bool) -> Result<()> {
         undo::record(&repo, format!("Pop stash \"{}\"", pretty(&msg)), Action::RestoreStash { oid: id.to_string(), message: msg, reset_worktree: clean, expect: if clean { undo::worktree_mark(&repo) } else { None } });
     }
     Ok(())
+}
+
+/// Apply and drop the newest stash: what undoing a stash does.
+pub fn put_back(repo: &mut Repository) -> Result<()> {
+    let (id, _) = entry_at(repo, 0)?;
+    clear_kept(repo, id)?;
+    apply_stash(repo, 0).map_err(map_apply)?;
+    if repo.index()?.has_conflicts() {
+        return err(CONFLICTED);
+    }
+    Ok(repo.stash_drop(0)?)
+}
+
+/// Staged changes that were stashed and kept as well ("keep staged") are in
+/// the way of their own copies: take them out, they come back with the rest.
+fn clear_kept(repo: &Repository, id: Oid) -> Result<()> {
+    let stash = repo.find_commit(id)?;
+    let (base, was_staged) = (stash.parent(0)?.tree()?, stash.parent(1)?.tree()?);
+    let kept: Vec<String> = staged_entries(repo)?
+        .into_iter()
+        .filter(|(p, e)| {
+            let path = std::path::Path::new(p);
+            let same = in_tree(&was_staged, path) == e.as_ref().map(|e| (e.id, e.mode));
+            same && repo.status_file(path).is_ok_and(|s| !s.intersects(git2::Status::WT_MODIFIED | git2::Status::WT_DELETED | git2::Status::WT_TYPECHANGE | git2::Status::WT_NEW))
+        })
+        .map(|(p, _)| p)
+        .collect();
+    if kept.is_empty() {
+        return Ok(());
+    }
+    super::patch::unstage_exactly(repo, &base, kept.iter().map(String::as_str))?;
+    put_files_back(repo, &mut repo.index()?, &kept)
 }
 
 pub fn drop(repo_path: &str, index: usize) -> Result<()> {
@@ -501,103 +576,23 @@ fn chooser(paths: &[String]) -> impl Fn(&str) -> bool {
     }
 }
 
-
-
-
 /// Save a snapshot: every current change (staged, unstaged and untracked)
 /// stored as a stash, while the working tree and index stay exactly as they
-/// are. Nothing is written to them: the stash commits are built the way
-/// `git stash` builds them (index, untracked files, working tree) from
-/// scratch indexes, so files are never rewritten (which matters for Git LFS
-/// files, which libgit2 can't smudge back).
+/// are. Files are never rewritten, which matters for Git LFS ones (libgit2
+/// can't smudge those back).
 pub fn snapshot(repo_path: &str, name: Option<&str>) -> Result<String> {
     let repo = open(repo_path)?;
     if super::unborn(&repo) {
         return err("Snapshots need a first commit to compare your changes with. Make the first commit, then try again.");
     }
-    if repo.index()?.has_conflicts() {
-        return err("Some files still have conflicts. Resolve them (or abort the merge) first.");
-    }
-    let sig = signature(&repo)?;
-    let head = repo.head()?.peel_to_commit()?;
-    let branch = super::head_branch(&repo).unwrap_or_else(|| "(no branch)".into());
-
-    // Index: what's staged now.
-    let index_tree = repo.index()?.write_tree()?;
-
-    // Untracked (not ignored) files, from the real index's point of view.
-    let mut so = git2::StatusOptions::new();
-    so.include_untracked(true).recurse_untracked_dirs(true).include_ignored(false);
-    let statuses = repo.statuses(Some(&mut so))?;
-    let path_of = |s: &git2::StatusEntry| s.path().ok().map(str::to_string);
-    let untracked: Vec<String> = statuses.iter().filter(|s| s.status().contains(git2::Status::WT_NEW)).filter_map(|s| path_of(&s)).collect();
-    // Tracked files changed in the working tree: only these are read again,
-    // so unchanged files (Git LFS ones especially) aren't re-hashed.
-    let changed = git2::Status::WT_MODIFIED | git2::Status::WT_DELETED | git2::Status::WT_TYPECHANGE | git2::Status::WT_RENAMED;
-    let changed: std::collections::HashSet<String> = statuses.iter().filter(|s| s.status().intersects(changed)).filter_map(|s| path_of(&s)).collect();
-
-    // Build the other two trees through a second handle on the repository
-    // with a throwaway index, so the real index is never touched.
-    let dir = tempfile::tempdir()?;
-    let scratch = |file: &str, start: Option<git2::Oid>, add: &dyn Fn(&mut git2::Index) -> std::result::Result<(), git2::Error>| -> Result<git2::Oid> {
-        let other = open(repo_path)?;
-        let mut idx = git2::Index::open(&dir.path().join(file))?;
-        if let Some(t) = start {
-            idx.read_tree(&other.find_tree(t)?)?;
-        }
-        other.set_index(&mut idx)?;
-        let mut idx = other.index()?;
-        add(&mut idx)?;
-        Ok(idx.write_tree_to(&other)?)
-    };
-    // Working tree: the index plus every tracked file as it is on disk.
-    let work_tree = scratch("work", Some(index_tree), &|idx| {
-        let mut only_changed = |p: &std::path::Path, _: &[u8]| if changed.contains(&p.to_string_lossy().replace('\\', "/")) { 0 } else { 1 };
-        idx.update_all(["*"].iter(), Some(&mut only_changed))
-    })?;
-    let untracked_tree = if untracked.is_empty() {
-        None
-    } else {
-        Some(scratch("untracked", None, &|idx| {
-            for p in &untracked {
-                idx.add_path(std::path::Path::new(p))?;
-            }
-            Ok(())
-        })?)
-    };
-
-    if index_tree == head.tree_id() && work_tree == head.tree_id() && untracked_tree.is_none() {
-        return err("There are no changes to snapshot.");
-    }
-
-    let when = chrono::Local::now().format("%Y-%m-%d %H:%M");
-    let name = name.map(str::trim).filter(|n| !n.is_empty());
-    let label = match name {
+    let label = match name.map(str::trim).filter(|n| !n.is_empty()) {
         Some(n) => format!("Snapshot: {n}"),
-        None => format!("Snapshot {when}"),
+        None => format!("Snapshot {}", chrono::Local::now().format("%Y-%m-%d %H:%M")),
     };
-    let head_line = format!("{} {}", short(head.id()), super::summary(&head));
-    let i = repo.commit(None, &sig, &sig, &format!("index on {branch}: {head_line}\n"), &repo.find_tree(index_tree)?, &[&head])?;
-    let i = repo.find_commit(i)?;
-    let u = match untracked_tree {
-        Some(t) => Some(repo.find_commit(repo.commit(None, &sig, &sig, &format!("untracked files on {branch}: {head_line}\n"), &repo.find_tree(t)?, &[])?)?),
-        None => None,
+    let Some(made) = stash_commit(&repo, repo_path, &signature(&repo)?, Some(&label), true, &[])? else {
+        return err("There are no changes to snapshot.");
     };
-    let mut parents = vec![&head, &i];
-    if let Some(u) = &u {
-        parents.push(u);
-    }
-    let message = format!("On {branch}: {label}");
-    let w = repo.commit(None, &sig, &sig, &format!("{message}\n"), &repo.find_tree(work_tree)?, &parents)?;
-
-    // refs/stash and its reflog, which is the stash list. Setting the ref
-    // only logs it when a reflog already exists, so add the entry if needed.
-    repo.reference("refs/stash", w, true, &message)?;
-    let mut reflog = repo.reflog("refs/stash")?;
-    if reflog.get(0).map(|e| e.id_new()) != Some(w) {
-        reflog.append(w, &sig, Some(&message))?;
-        reflog.write()?;
-    }
+    restore_entry(&repo, made.id, &made.message)?;
     Ok(label)
 }
 

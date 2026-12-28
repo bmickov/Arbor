@@ -9,7 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use super::diff::{self, DiffSettings, FileDiff, Hunk};
 use super::undo;
 use super::{err, open, Error, Result};
-use git2::{build::CheckoutBuilder, ApplyLocation, Diff, Repository};
+use git2::{ApplyLocation, Diff, Repository};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 
@@ -48,6 +48,8 @@ pub fn stage_files(repo_path: &str, paths: &[String]) -> Result<()> {
         let full = root.join(p);
         if full.symlink_metadata().is_ok() {
             index.add_path(std::path::Path::new(p))?;
+        } else if p.contains('\u{fffd}') {
+            return err(format!("{p} has characters in its name that aren't UTF-8, so it can't be staged on its own. Stage all does it."));
         } else {
             index.remove_path(std::path::Path::new(p))?;
         }
@@ -59,11 +61,31 @@ pub fn stage_files(repo_path: &str, paths: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Put just these paths back in the index as `head` has them. (libgit2's own
+/// takes them for patterns: unstaging "[id].tsx" would unstage "i.tsx" too.)
+pub(crate) fn unstage_exactly<'a>(repo: &Repository, head: &git2::Tree, paths: impl Iterator<Item = &'a str>) -> std::result::Result<(), git2::Error> {
+    let mut index = repo.index()?;
+    for p in paths {
+        let path = std::path::Path::new(p);
+        // (A conflict here has no entry of its own.)
+        if index.get_path(path, 0).is_none() {
+            let _ = index.conflict_remove(path);
+        }
+        match super::file_in(head, path) {
+            Some(e) => index.add(&super::index_entry(path, &e))?,
+            None => {
+                let _ = index.remove(path, 0);
+            }
+        }
+    }
+    index.write()
+}
+
 pub fn unstage_files(repo_path: &str, paths: &[String]) -> Result<()> {
     let repo = open(repo_path)?;
     let before = undo::index_tree(&repo);
     match repo.head().ok().and_then(|h| h.peel_to_commit().ok()) {
-        Some(c) => repo.reset_default(Some(c.as_object()), paths.iter())?,
+        Some(c) => unstage_exactly(&repo, &c.tree()?, paths.iter().map(String::as_str))?,
         None => {
             let mut index = repo.index()?;
             for p in paths {
@@ -106,7 +128,29 @@ pub fn unstage_all(repo_path: &str) -> Result<()> {
     let repo = open(repo_path)?;
     let before = undo::index_tree(&repo);
     match repo.head().ok().and_then(|h| h.peel_to_commit().ok()) {
-        Some(c) => repo.reset(c.as_object(), git2::ResetType::Mixed, None)?,
+        // Only the index: a reset would also end a merge that's under way,
+        // and take its conflicts with it.
+        Some(c) => {
+            let tree = c.tree()?;
+            let mut index = repo.index()?;
+            if index.has_conflicts() {
+                let diff = repo.diff_tree_to_index(Some(&tree), Some(&index), None)?;
+                let staged: Vec<std::path::PathBuf> = diff
+                    .deltas()
+                    .filter(|d| d.status() != git2::Delta::Conflicted)
+                    .filter_map(|d| d.new_file().path().or(d.old_file().path()).map(|p| p.to_path_buf()))
+                    .collect();
+                for p in staged {
+                    match super::file_in(&tree, &p) {
+                        Some(e) => index.add(&super::index_entry(&p, &e))?,
+                        None => index.remove(&p, 0)?,
+                    }
+                }
+            } else {
+                index.read_tree(&tree)?;
+            }
+            index.write()?;
+        }
         None => {
             let mut index = repo.index()?;
             index.clear()?;
@@ -129,33 +173,42 @@ fn remove_empty_parents(root: &std::path::Path, file: &std::path::Path) {
     }
 }
 
-/// Put a tracked file back as the index has it.
-fn restore_from_index(repo: &Repository, root: &std::path::Path, path: &str, entry: &git2::IndexEntry) -> Result<()> {
-    let full = super::in_workdir(root, path)?;
-    let link = entry.mode == 0o120000;
-    // libgit2 won't turn a symlink back into a file (or the reverse) in place.
-    if let Ok(m) = full.symlink_metadata() {
-        if m.file_type().is_symlink() != link || m.is_dir() {
+/// Put tracked files back as the index has them: all of them in one go, as
+/// each checkout goes through the whole index.
+fn restore_from_index(repo: &Repository, root: &std::path::Path, files: &[(&String, git2::IndexEntry)]) -> Result<()> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let is_link = |e: &git2::IndexEntry| e.mode == 0o120000;
+    let mut co = super::forced(repo);
+    co.disable_pathspec_match(true);
+    let mut left = git2::StatusOptions::new();
+    left.show(git2::StatusShow::Workdir).include_untracked(false).disable_pathspec_match(true);
+    for (path, entry) in files {
+        let full = super::in_workdir(root, path)?;
+        // libgit2 won't turn a symlink back into a file (or the reverse) in place.
+        if let Ok(m) = full.symlink_metadata() {
             if m.is_dir() {
                 std::fs::remove_dir_all(&full)?;
-            } else {
+            } else if m.file_type().is_symlink() != is_link(entry) {
                 std::fs::remove_file(&full)?;
             }
         }
+        co.path(path.as_str());
+        left.pathspec(path.as_str());
     }
-    let mut co = CheckoutBuilder::new();
-    co.force().path(path).disable_pathspec_match(true);
     repo.checkout_index(None, Some(&mut co))?;
     // libgit2's checkout skips some names (a backslash in a path, for one);
     // write those out ourselves.
-    let current = repo.status_file(std::path::Path::new(path)).map(|s| !s.intersects(git2::Status::WT_MODIFIED | git2::Status::WT_DELETED | git2::Status::WT_TYPECHANGE)).unwrap_or(false);
-    if !current {
+    let left: HashSet<Vec<u8>> = repo.statuses(Some(&mut left))?.iter().filter(|e| !e.status().is_conflicted()).map(|e| e.path_bytes().to_vec()).collect();
+    for (path, entry) in files.iter().filter(|(p, _)| left.contains(p.as_bytes())) {
+        let full = super::in_workdir(root, path)?;
         let blob = repo.find_blob(entry.id)?;
         let _ = std::fs::remove_file(&full);
         if let Some(d) = full.parent() {
             std::fs::create_dir_all(d)?;
         }
-        if link {
+        if is_link(entry) {
             #[cfg(unix)]
             std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(blob.content()), &full)?;
             #[cfg(not(unix))]
@@ -171,6 +224,23 @@ fn restore_from_index(repo: &Repository, root: &std::path::Path, path: &str, ent
         }
     }
     Ok(())
+}
+
+/// Whether the folder at `dir` has files other than those named in `paths`.
+fn holds_more(root: &std::path::Path, dir: &str, paths: &[String]) -> bool {
+    let named: HashSet<&str> = paths.iter().map(String::as_str).collect();
+    let mut look = vec![root.join(dir)];
+    while let Some(d) = look.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else { return true };
+        for e in entries.flatten() {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                look.push(e.path());
+            } else if !e.path().strip_prefix(root).is_ok_and(|p| named.contains(super::slashes(p).as_str())) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Throw away unstaged changes to `paths`. Untracked files are deleted.
@@ -192,14 +262,18 @@ pub fn discard_files(repo_path: &str, paths: &[String]) -> Result<()> {
             None if folder => {
                 return err(format!("{} is a Git repository of its own, so Arbor won't delete it. If you don't need it, delete the folder yourself.", p.trim_end_matches('/')));
             }
+            // A folder took the file's place, and holds files that aren't
+            // being discarded: they'd be gone for good.
+            Some(_) if folder && holds_more(&root, p, paths) => {
+                return err(format!("There's a folder called {p} now, so the file can't be put back. Move the folder first, or discard what's in it too."));
+            }
             _ => {}
         }
     }
     let saved = undo::save_files(&repo, paths)?;
+    // New files first: they can be in the way of the others.
     for p in paths {
-        if let Some(entry) = index.get_path(std::path::Path::new(p), 0) {
-            restore_from_index(&repo, &root, p, &entry)?;
-        } else {
+        if index.get_path(std::path::Path::new(p), 0).is_none() {
             let full = super::in_workdir(&root, p)?;
             if full.symlink_metadata().is_ok() {
                 std::fs::remove_file(&full)?;
@@ -207,6 +281,8 @@ pub fn discard_files(repo_path: &str, paths: &[String]) -> Result<()> {
             remove_empty_parents(&root, &full);
         }
     }
+    let tracked: Vec<_> = paths.iter().filter_map(|p| Some((p, index.get_path(std::path::Path::new(p), 0)?))).collect();
+    restore_from_index(&repo, &root, &tracked)?;
     undo::record_files(&repo, label_for(paths, "Discard changes to"), saved);
     Ok(())
 }
@@ -239,6 +315,48 @@ fn selected_map(sel: &[Selection]) -> HashMap<usize, HashSet<usize>> {
     m
 }
 
+/// The file's diff, and which of its lines were picked on screen (hunk → lines).
+///
+/// A diff that ignores whitespace leaves changes out, and shows unchanged
+/// lines as only one side has them: no patch can be made of it. The same
+/// lines are then picked in the whole diff, so what was hidden stays as it is.
+fn picked<'r>(
+    path: &str,
+    area: &str,
+    sel: &[Selection],
+    s: DiffSettings,
+    expect: Option<&str>,
+    raw: impl Fn(DiffSettings) -> Result<Diff<'r>>,
+) -> Result<(FileDiff, HashMap<usize, HashSet<usize>>)> {
+    let read = |s: DiffSettings| -> Result<FileDiff> {
+        let d = raw(s)?;
+        let found = (0..d.deltas().len()).find_map(|i| diff::file_diff(&d, i, true, None).ok().filter(|f| f.path == path));
+        found.ok_or_else(|| Error::Msg(format!("That file has no {area} changes any more.")))
+    };
+    let shown = read(s)?;
+    check_stamp(&shown, expect)?;
+    let map = selected_map(sel);
+    if !s.ignore_whitespace.unwrap_or(false) {
+        return Ok((shown, map));
+    }
+    let number = |l: &diff::Line| (l.origin, if l.origin == '-' { l.old_no } else { l.new_no });
+    let mut wanted: HashSet<_> =
+        map.iter().filter_map(|(h, lines)| Some((shown.hunks.get(*h)?, lines))).flat_map(|(h, lines)| lines.iter().filter_map(|i| h.lines.get(*i))).filter(|l| l.origin != ' ').map(number).collect();
+    let whole = read(DiffSettings { ignore_whitespace: Some(false), ..s })?;
+    let mut there: HashMap<usize, HashSet<usize>> = HashMap::new();
+    for (hi, h) in whole.hunks.iter().enumerate() {
+        for (li, l) in h.lines.iter().enumerate() {
+            if l.origin != ' ' && wanted.remove(&number(l)) {
+                there.entry(hi).or_default().insert(li);
+            }
+        }
+    }
+    if !wanted.is_empty() {
+        return err("These lines are mixed up with changes in whitespace, which aren't shown now. Turn off Ignore whitespace to pick them.");
+    }
+    Ok((whole, there))
+}
+
 /// True when every added/removed line of the file is selected.
 fn selects_everything(fd: &FileDiff, sel: &HashMap<usize, HashSet<usize>>) -> bool {
     fd.hunks.iter().enumerate().all(|(hi, h)| {
@@ -246,11 +364,11 @@ fn selects_everything(fd: &FileDiff, sel: &HashMap<usize, HashSet<usize>>) -> bo
     })
 }
 
-fn push_line(out: &mut Vec<u8>, origin: char, line: &diff::Line) {
+fn push_line(out: &mut Vec<u8>, origin: char, line: &diff::Line, nl: bool) {
     out.push(origin as u8);
     out.extend_from_slice(&line.bytes());
     out.push(b'\n');
-    if !line.nl {
+    if !nl {
         out.extend_from_slice(b"\\ No newline at end of file\n");
     }
 }
@@ -265,11 +383,9 @@ fn build_hunks(hunks: &[Hunk], sel: &HashMap<usize, HashSet<usize>>, dir: Direct
         if !h.lines.iter().enumerate().any(|(li, l)| l.origin != ' ' && chosen.contains(&li)) {
             continue;
         }
-        let mut body = Vec::new();
-        let (mut pre, mut post) = (0i64, 0i64);
-        for (li, l) in h.lines.iter().enumerate() {
+        let mapped = h.lines.iter().enumerate().filter_map(|(li, l)| {
             let picked = chosen.contains(&li);
-            let mapped = match (dir, l.origin, picked) {
+            let origin = match (dir, l.origin, picked) {
                 (_, ' ', _) => Some(' '),
                 (Direction::Forward, '-', true) => Some('-'),
                 (Direction::Forward, '-', false) => Some(' '),
@@ -281,16 +397,22 @@ fn build_hunks(hunks: &[Hunk], sel: &HashMap<usize, HashSet<usize>>, dir: Direct
                 (Direction::Reverse, '-', false) => None,
                 _ => None,
             };
-            if let Some(o) = mapped {
-                match o {
-                    ' ' => {
-                        pre += 1;
-                        post += 1
-                    }
-                    '-' => pre += 1,
-                    _ => post += 1,
-                }
-                push_line(&mut body, o, l);
+            origin.map(|o| (o, l))
+        });
+        let mapped: Vec<(char, &diff::Line)> = mapped.collect();
+        let count = |without: char| mapped.iter().filter(|(o, _)| *o != without).count() as i64;
+        let (pre, post) = (count('+'), count('-'));
+        // Only the last line of a file can lack its newline. One that has
+        // something put after it gets one, or the two would run together.
+        let last = mapped.iter().rposition(|(o, _)| *o != '-');
+        let mut body = Vec::new();
+        for (i, (o, l)) in mapped.iter().enumerate() {
+            let inner = !l.nl && *o != '-' && Some(i) != last;
+            if inner && *o == ' ' {
+                push_line(&mut body, '-', l, false);
+                push_line(&mut body, '+', l, true);
+            } else {
+                push_line(&mut body, *o, l, l.nl || inner);
             }
         }
         // Where the preimage starts (1-based) in the file the patch applies to.
@@ -321,14 +443,33 @@ fn apply_patch(repo: &Repository, text: &[u8], loc: ApplyLocation) -> Result<()>
     })
 }
 
+/// A name in a patch's header: in quotes, as git has it, when it has spaces
+/// or anything else that would end it early.
+fn quoted(side: char, path: &str) -> String {
+    if !path.contains(|c: char| c == ' ' || c == '"' || c == '\\' || c.is_ascii_control()) {
+        return format!("{side}/{path}");
+    }
+    let mut out = format!("\"{side}/");
+    for c in path.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            c if c.is_ascii_control() => out.push_str(&format!("\\{:03o}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// `mode`: Some for a new file (its mode), None for an existing one.
 fn file_header(path: &str, new_file: Option<u32>, body: Vec<u8>) -> Vec<u8> {
+    let (a, b) = (quoted('a', path), quoted('b', path));
     let head = match new_file {
         Some(mode) => {
             let mode = if mode == 0o100755 { "100755" } else { "100644" };
-            format!("diff --git a/{path} b/{path}\nnew file mode {mode}\n--- /dev/null\n+++ b/{path}\n")
+            format!("diff --git {a} {b}\nnew file mode {mode}\n--- /dev/null\n+++ {b}\n")
         }
-        None => format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"),
+        None => format!("diff --git {a} {b}\n--- {a}\n+++ {b}\n"),
     };
     let mut out = head.into_bytes();
     out.extend(body);
@@ -337,12 +478,7 @@ fn file_header(path: &str, new_file: Option<u32>, body: Vec<u8>) -> Vec<u8> {
 
 pub fn stage_lines(repo_path: &str, path: &str, sel: &[Selection], s: DiffSettings, expect: Option<&str>) -> Result<()> {
     let repo = open(repo_path)?;
-    let d = diff::raw_unstaged(&repo, path, s)?;
-    let Some(fd) = (0..d.deltas().len()).find_map(|i| diff::file_diff(&d, i, true, None).ok().filter(|f| f.path == path)) else {
-        return err("That file has no unstaged changes any more.");
-    };
-    check_stamp(&fd, expect)?;
-    let map = selected_map(sel);
+    let (fd, map) = picked(path, "unstaged", sel, s, expect, |s| diff::raw_unstaged(&repo, path, s))?;
     if selects_everything(&fd, &map) {
         return stage_files(repo_path, &[path.to_string()]);
     }
@@ -357,12 +493,7 @@ pub fn stage_lines(repo_path: &str, path: &str, sel: &[Selection], s: DiffSettin
 
 pub fn unstage_lines(repo_path: &str, path: &str, old_path: Option<&str>, sel: &[Selection], s: DiffSettings, expect: Option<&str>) -> Result<()> {
     let repo = open(repo_path)?;
-    let d = diff::raw_staged(&repo, path, old_path, s)?;
-    let Some(fd) = (0..d.deltas().len()).find_map(|i| diff::file_diff(&d, i, true, None).ok().filter(|f| f.path == path)) else {
-        return err("That file has no staged changes any more.");
-    };
-    check_stamp(&fd, expect)?;
-    let map = selected_map(sel);
+    let (fd, map) = picked(path, "staged", sel, s, expect, |s| diff::raw_staged(&repo, path, old_path, s))?;
     if selects_everything(&fd, &map) {
         let mut paths = vec![path.to_string()];
         if let Some(o) = &fd.old_path {
@@ -380,12 +511,7 @@ pub fn unstage_lines(repo_path: &str, path: &str, old_path: Option<&str>, sel: &
 
 pub fn discard_lines(repo_path: &str, path: &str, sel: &[Selection], s: DiffSettings, expect: Option<&str>) -> Result<()> {
     let repo = open(repo_path)?;
-    let d = diff::raw_unstaged(&repo, path, s)?;
-    let Some(fd) = (0..d.deltas().len()).find_map(|i| diff::file_diff(&d, i, true, None).ok().filter(|f| f.path == path)) else {
-        return err("That file has no unstaged changes any more.");
-    };
-    check_stamp(&fd, expect)?;
-    let map = selected_map(sel);
+    let (fd, map) = picked(path, "unstaged", sel, s, expect, |s| diff::raw_unstaged(&repo, path, s))?;
     if selects_everything(&fd, &map) {
         return discard_files(repo_path, &[path.to_string()]);
     }
@@ -400,7 +526,7 @@ pub fn discard_lines(repo_path: &str, path: &str, sel: &[Selection], s: DiffSett
 /// Resolve a conflicted file by taking one side ("ours" or "theirs") and staging it.
 pub fn resolve_conflict(repo_path: &str, path: &str, side: &str) -> Result<()> {
     let repo = open(repo_path)?;
-    let index = repo.index()?;
+    let mut index = repo.index()?;
     let conflict = index
         .conflicts()?
         .filter_map(|c| c.ok())
@@ -413,29 +539,24 @@ pub fn resolve_conflict(repo_path: &str, path: &str, side: &str) -> Result<()> {
     let full = super::in_workdir(repo.workdir().ok_or_else(|| Error::Msg("This repository has no working tree.".into()))?, path)?;
     match entry {
         // Checked out from that side, so line endings, the executable bit
-        // and symlinks come out as git would write them.
-        Some(_) => {
-            let mut co = CheckoutBuilder::new();
-            co.force().update_index(false).disable_pathspec_match(true).path(path);
-            if side == "ours" {
-                co.use_ours(true);
-            } else {
-                co.use_theirs(true);
-            }
-            repo.checkout_index(None, Some(&mut co))?;
+        // and symlinks come out as git would write them. Staged first: with
+        // a rename among the conflicts, libgit2 can't check out one of them.
+        Some(mut e) => {
+            const STAGE: u16 = 0x3000;
+            e.flags &= !STAGE;
+            index.conflict_remove(std::path::Path::new(path))?;
+            index.add(&e)?;
+            let mut co = super::forced(&repo);
+            co.disable_pathspec_match(true).skip_unmerged(true).path(path);
+            repo.checkout_index(Some(&mut index), Some(&mut co))?;
         }
         None => {
             // That side deleted the file.
-            if full.symlink_metadata().is_ok() {
+            if full.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
                 std::fs::remove_file(&full)?;
             }
+            index.remove_path(std::path::Path::new(path))?;
         }
-    }
-    let mut index = repo.index()?;
-    if full.symlink_metadata().is_ok() {
-        index.add_path(std::path::Path::new(path))?;
-    } else {
-        index.remove_path(std::path::Path::new(path))?;
     }
     index.write()?;
     Ok(())

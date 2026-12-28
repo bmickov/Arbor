@@ -366,6 +366,7 @@ pub fn checkout_remote(repo_path: &str, full_name: &str, local_name: Option<&str
         .unwrap_or_else(|| full_name.split_once('/').map(|(_, n)| n).unwrap_or(full_name).to_string());
     let name = local_name.map(str::to_string).unwrap_or(default_name);
     validate_name(&name)?;
+    let mut made = None;
     match repo.find_branch(&name, BranchType::Local) {
         // Already there and tracking this remote branch: just switch to it.
         Ok(b) => {
@@ -381,14 +382,28 @@ pub fn checkout_remote(repo_path: &str, full_name: &str, local_name: Option<&str
             // (Its reflog says which branch it was made from, as git's would.)
             let mut b = repo.branch_from_annotated_commit(&name, &repo.reference_to_annotated_commit(rb.get())?, false)?;
             b.set_upstream(Some(full_name))?;
-            undo::record(&repo, format!("Create branch {name}"), Action::DeleteBranch { name: name.clone(), expect: target.to_string() });
+            made = Some(b);
         }
     }
     if let Some(at) = checked_out_elsewhere(&repo, &name) {
         return err(format!("'{name}' is already checked out in the worktree at {at}. Open that worktree instead, or switch it to another branch first."));
     }
-    checkout_recorded(&repo, &format!("refs/heads/{name}"), format!("Check out {name}"))?;
+    let switch = || checkout_recorded(&repo, &format!("refs/heads/{name}"), format!("Check out {name}"));
+    match made {
+        Some(mut b) => create_and(&repo, &name, target, switch).inspect_err(|_| {
+            let _ = b.delete();
+        })?,
+        None => switch()?,
+    }
     Ok(name)
+}
+
+/// Record that branch `name` was made, then do what it was made for. When
+/// that's refused (your changes are in the way, say) it's as if it never was:
+/// the branch would only be in the way of trying again.
+fn create_and(repo: &Repository, name: &str, at: Oid, then: impl FnOnce() -> Result<()>) -> Result<()> {
+    undo::record(repo, format!("Create branch {name}"), Action::DeleteBranch { name: name.into(), expect: at.to_string() });
+    then().inspect_err(|_| undo::forget_newest(repo))
 }
 
 pub fn create_branch(repo_path: &str, name: &str, from: Option<&str>, checkout: bool) -> Result<()> {
@@ -401,12 +416,16 @@ pub fn create_branch(repo_path: &str, name: &str, from: Option<&str>, checkout: 
             .map_err(|_| Error::Msg("Make a first commit before creating branches.".into()))?
             .peel_to_commit()?,
     };
-    repo.branch(name, &start, false)?;
-    undo::record(&repo, format!("Create branch {name}"), Action::DeleteBranch { name: name.into(), expect: start.id().to_string() });
-    if checkout {
-        checkout_recorded(&repo, &format!("refs/heads/{name}"), format!("Check out {name}"))?;
-    }
-    Ok(())
+    let mut b = repo.branch(name, &start, false)?;
+    create_and(&repo, name, start.id(), || {
+        if checkout {
+            checkout_recorded(&repo, &format!("refs/heads/{name}"), format!("Check out {name}"))?;
+        }
+        Ok(())
+    })
+    .inspect_err(|_| {
+        let _ = b.delete();
+    })
 }
 
 /// True when deleting the branch loses nothing: its tip is in HEAD or in its upstream.
@@ -507,6 +526,7 @@ pub fn rename_branch(repo_path: &str, from: &str, to: &str) -> Result<()> {
     }
     let mut b = repo.find_branch(from, BranchType::Local).map_err(|_| Error::Msg(format!("There's no branch called '{from}'. It may have been deleted or renamed; refresh and try again.")))?;
     b.rename(to, false)?;
+    super::stack::renamed(&repo, from, to)?;
     undo::record(&repo, format!("Rename {from} to {to}"), Action::RenameBranch { from: from.into(), to: to.into() });
     Ok(())
 }
@@ -583,9 +603,41 @@ pub fn add_remote(repo_path: &str, name: &str, url: &str) -> Result<()> {
 pub fn remove_remote(repo_path: &str, name: &str) -> Result<()> {
     let repo = open(repo_path)?;
     let url = repo.find_remote(name).map_err(|_| Error::Msg(format!("There's no remote called '{name}'.")))?.url().unwrap_or("").to_string();
+    let (config, refs) = remote_traces(&repo, name)?;
     repo.remote_delete(name)?;
-    undo::record(&repo, format!("Remove remote {name}"), Action::RecreateRemote { name: name.into(), url });
+    undo::record(&repo, format!("Remove remote {name}"), Action::RecreateRemote { name: name.into(), url, config, refs });
     Ok(())
+}
+
+/// What goes when a remote does: its settings and those of the branches that
+/// track it, and its remote-tracking branches with where they point.
+type Pairs = Vec<(String, String)>;
+fn remote_traces(repo: &Repository, name: &str) -> Result<(Pairs, Pairs)> {
+    let local = repo.config()?.open_level(git2::ConfigLevel::Local)?;
+    let mut all: Pairs = vec![];
+    let mut entries = local.entries(None)?;
+    while let Some(e) = entries.next() {
+        let e = e?;
+        if let (Ok(k), Ok(v)) = (e.name(), e.value()) {
+            all.push((k.to_string(), v.to_string()));
+        }
+    }
+    let tracks: Vec<String> = all.iter().filter(|(k, v)| v == name && k.starts_with("branch.") && k.ends_with(".remote")).map(|(k, _)| k.trim_end_matches("remote").to_string()).collect();
+    let own = format!("remote.{name}.");
+    let config = all
+        .into_iter()
+        .filter(|(k, _)| k.strip_prefix(&own).is_some_and(|rest| !rest.contains('.')) || tracks.iter().any(|b| k.strip_prefix(b.as_str()).is_some_and(|rest| rest == "remote" || rest == "merge")))
+        .collect();
+    let mut refs = vec![];
+    for r in repo.references_glob(&format!("refs/remotes/{name}/*"))?.flatten() {
+        let Ok(full) = r.name() else { continue };
+        match (r.target(), r.symbolic_target()) {
+            (Some(o), _) => refs.push((full.to_string(), o.to_string())),
+            (_, Ok(Some(to))) => refs.push((full.to_string(), format!("ref: {to}"))),
+            _ => {}
+        }
+    }
+    Ok((config, refs))
 }
 
 /// Resolve a branch name, remote branch name, tag or commit id to a commit.

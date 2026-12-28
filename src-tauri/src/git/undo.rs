@@ -7,7 +7,7 @@
 //! throw away work done since (in an editor or a terminal, say).
 
 use super::{err, hard_reset_to, oid, Error, Result};
-use git2::{build::CheckoutBuilder, Oid, Repository, ResetType};
+use git2::{Oid, Repository, ResetType};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -68,7 +68,16 @@ pub enum Action {
     /// Throw away a merge that stopped on conflicts (or its result) and return to `oid`.
     AbortMerge { oid: String },
     RemoveRemote { name: String },
-    RecreateRemote { name: String, url: String },
+    RecreateRemote {
+        name: String,
+        url: String,
+        /// Its settings, and which branches tracked it.
+        #[serde(default)]
+        config: Vec<(String, String)>,
+        /// Its branches: "refs/remotes/…" and the commit (or "ref: …").
+        #[serde(default)]
+        refs: Vec<(String, String)>,
+    },
     SetUpstream { branch: String, previous: Option<String> },
     /// Several actions recorded as one step (e.g. deleting several branches);
     /// undone in reverse order.
@@ -109,17 +118,8 @@ pub fn load(repo: &Repository) -> Vec<Entry> {
         .unwrap_or_default()
 }
 
-/// Written beside the old one and moved over it, so a crash halfway can't
-/// leave half a journal (which would lose all of it).
 fn save(repo: &Repository, entries: &[Entry]) -> Result<()> {
-    use std::io::Write;
-    let p = journal_path(repo);
-    let dir = p.parent().unwrap();
-    std::fs::create_dir_all(dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    tmp.write_all(serde_json::to_string_pretty(entries)?.as_bytes())?;
-    tmp.persist(&p).map_err(|e| e.error)?;
-    Ok(())
+    super::write_whole(&journal_path(repo), serde_json::to_string_pretty(entries)?.as_bytes())
 }
 
 pub fn record(repo: &Repository, label: impl Into<String>, action: Action) {
@@ -130,6 +130,13 @@ pub fn record(repo: &Repository, label: impl Into<String>, action: Action) {
         entries.drain(..drop);
     }
     // Failing to write the journal must never fail the operation itself.
+    let _ = save(repo, &entries);
+}
+
+/// Take back the newest entry: what it recorded didn't last.
+pub fn forget_newest(repo: &Repository) {
+    let mut entries = load(repo);
+    entries.pop();
     let _ = save(repo, &entries);
 }
 
@@ -161,12 +168,30 @@ pub fn record_index(repo: &Repository, label: impl Into<String>, before: Option<
 /// Record an operation that changed files in the working tree, whose earlier
 /// contents `save_files` kept.
 pub fn record_files(repo: &Repository, label: impl Into<String>, mut files: Vec<SavedFile>) {
+    let mut changed = false;
     if let Some(root) = repo.workdir() {
         for f in &mut files {
-            f.after = super::in_workdir(root, &f.path).ok().map(|p| fingerprint(&p));
+            let Ok(p) = super::in_workdir(root, &f.path) else { continue };
+            let now = fingerprint(&p);
+            changed |= match &f.blob {
+                None => now != "none",
+                Some(b) if f.mode == LINK => now != format!("link {b}"),
+                Some(b) => now != *b || mode_of(&p) != f.mode,
+            };
+            f.after = Some(now);
         }
     }
-    record(repo, label, Action::RestoreFiles { files });
+    // Nothing happened (the file was like that already): nothing to undo.
+    if changed {
+        record(repo, label, Action::RestoreFiles { files });
+    }
+}
+
+fn mode_of(full: &std::path::Path) -> u32 {
+    #[cfg(unix)]
+    return full.symlink_metadata().map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions())).unwrap_or(0);
+    #[cfg(not(unix))]
+    return if full.exists() { 0o644 } else { 0 };
 }
 
 /// What's at a path, as a short text to compare later: a file's or a
@@ -246,13 +271,7 @@ pub fn save_files(repo: &Repository, paths: &[String]) -> Result<Vec<SavedFile>>
                 let target = std::fs::read_link(&full)?;
                 (Some(repo.blob(target.to_string_lossy().as_bytes())?), LINK)
             }
-            Some(m) if m.is_file() => {
-                #[cfg(unix)]
-                let mode = std::os::unix::fs::PermissionsExt::mode(&m.permissions());
-                #[cfg(not(unix))]
-                let mode = 0o644;
-                (Some(repo.blob(&std::fs::read(&full)?)?), mode)
-            }
+            Some(m) if m.is_file() => (Some(repo.blob(&std::fs::read(&full)?)?), mode_of(&full)),
             _ => (None, 0),
         };
         out.push(SavedFile { path: p.clone(), blob: blob.map(|b| b.to_string()), mode, after: None });
@@ -358,9 +377,9 @@ fn restore_index(repo: &Repository, before: &git2::Tree, after: &git2::Tree) -> 
             skipped.push(path.to_string_lossy().into_owned());
             continue;
         }
-        match before.get_path(path) {
-            Ok(e) => index.add(&super::index_entry(path, &e))?,
-            Err(_) => index.remove(path, 0)?,
+        match super::file_in(before, path) {
+            Some(e) => index.add(&super::index_entry(path, &e))?,
+            None => index.remove(path, 0)?,
         }
         done += 1;
     }
@@ -393,19 +412,15 @@ fn apply(repo: &Repository, action: &Action) -> Result<()> {
             check_head(repo, expect)?;
             match target {
                 Some(t) if mode == "keep" => super::advance_head(repo, oid(t)?, "undo: moving back")?,
+                Some(t) if mode == "hard" => {
+                    if !super::tracked_clean(repo)? {
+                        return err("Commit or stash your changes before undoing this.");
+                    }
+                    hard_reset_to(repo, oid(t)?)?;
+                }
                 Some(t) => {
                     let obj = repo.find_object(oid(t)?, None)?;
-                    let kind = match mode.as_str() {
-                        "hard" => {
-                            if !super::tracked_clean(repo)? {
-                                return err("Commit or stash your changes before undoing this.");
-                            }
-                            ResetType::Hard
-                        }
-                        "mixed" => ResetType::Mixed,
-                        _ => ResetType::Soft,
-                    };
-                    repo.reset(&obj, kind, None)?;
+                    repo.reset(&obj, if mode == "mixed" { ResetType::Mixed } else { ResetType::Soft }, None)?;
                 }
                 None => {
                     // Undo the first commit: delete the branch, keep the index.
@@ -438,6 +453,7 @@ fn apply(repo: &Repository, action: &Action) -> Result<()> {
         Action::RenameBranch { from, to } => {
             let mut b = repo.find_branch(to, git2::BranchType::Local)?;
             b.rename(from, false)?;
+            super::stack::renamed(repo, to, from)?;
         }
         Action::RecreateTag { name, target } => {
             repo.reference(&format!("refs/tags/{name}"), oid(target)?, false, "arbor: undo delete tag")?;
@@ -476,10 +492,7 @@ fn apply(repo: &Repository, action: &Action) -> Result<()> {
             if top.map(|o| o.to_string()).as_deref() != Some(expect.as_str()) {
                 return err("The stash list changed, so the stash wasn't restored.");
             }
-            let mut repo = Repository::open(repo.path())?;
-            let mut opts = git2::StashApplyOptions::new();
-            opts.reinstantiate_index();
-            repo.stash_pop(0, Some(&mut opts))?;
+            super::stash::put_back(&mut Repository::open(repo.path())?)?;
         }
         Action::ResetWorktree { expect } => {
             check_worktree(repo, expect)?;
@@ -491,8 +504,41 @@ fn apply(repo: &Repository, action: &Action) -> Result<()> {
             repo.cleanup_state()?;
         }
         Action::RemoveRemote { name } => repo.remote_delete(name)?,
-        Action::RecreateRemote { name, url } => {
-            repo.remote(name, url)?;
+        Action::RecreateRemote { name, url, config, refs } => {
+            if repo.find_remote(name).is_ok() {
+                return err(format!("There's already a remote called '{name}'."));
+            }
+            if config.is_empty() {
+                repo.remote(name, url)?;
+            }
+            let mut local = repo.config()?.open_level(git2::ConfigLevel::Local)?;
+            for (k, v) in config {
+                // What a branch tracks now stays, if it's something else.
+                if k.starts_with("branch.") {
+                    if local.get_entry(k).is_err() {
+                        local.set_str(k, v)?;
+                    }
+                } else {
+                    // Added, not replaced: a remote can have several of each.
+                    // (libgit2 writes the value as it is here, unlike set_str.)
+                    let mut quoted = String::new();
+                    for c in v.chars() {
+                        match c {
+                            '\\' | '"' => quoted.extend(['\\', c]),
+                            '\n' => quoted.push_str("\\n"),
+                            '\t' => quoted.push_str("\\t"),
+                            c => quoted.push(c),
+                        }
+                    }
+                    local.set_multivar(k, "a^", &quoted)?;
+                }
+            }
+            for (full, to) in refs {
+                let _ = match to.strip_prefix("ref: ") {
+                    Some(t) => repo.reference_symbolic(full, t, false, "arbor: undo remove remote"),
+                    None => repo.reference(full, oid(to)?, false, "arbor: undo remove remote"),
+                };
+            }
         }
         Action::SetUpstream { branch, previous } => {
             let mut b = repo.find_branch(branch, git2::BranchType::Local)?;
@@ -512,8 +558,6 @@ pub fn reset_worktree_hard(repo: &Repository) -> Result<()> {
     if let Some(h) = super::head_oid(repo) {
         hard_reset_to(repo, h)?;
     }
-    let mut co = CheckoutBuilder::new();
-    co.force().remove_untracked(true);
-    repo.checkout_head(Some(&mut co))?;
+    repo.checkout_head(Some(super::forced(repo).remove_untracked(true)))?;
     Ok(())
 }

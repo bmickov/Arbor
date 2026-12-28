@@ -445,7 +445,8 @@ pub fn file_at(repo_path: &str, rev: Option<&str>, path: &str) -> Result<Option<
         None => {
             let Some(root) = repo.workdir() else { return Ok(None) };
             let full = super::in_workdir(root, path)?;
-            Ok(std::fs::read(full).ok())
+            // Only a file's contents: not what a link leads to, or a device.
+            Ok(full.symlink_metadata().is_ok_and(|m| m.is_file()).then(|| std::fs::read(full).ok()).flatten())
         }
         Some(r) => {
             let obj = repo.revparse_single(r)?;

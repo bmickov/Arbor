@@ -41,7 +41,7 @@ pub fn tree_at(repo_path: &str, rev: &str) -> Result<Vec<TreeEntry>> {
     let odb = repo.odb()?;
     let mut out = vec![];
     tree.walk(TreeWalkMode::PreOrder, |root, e| {
-        let name = e.name().unwrap_or("");
+        let name = String::from_utf8_lossy(e.name_bytes());
         let path = format!("{root}{name}");
         match e.kind() {
             Some(ObjectType::Blob) => {
@@ -108,7 +108,7 @@ pub fn export_zip(repo_path: &str, rev: &str, dest: &str, folder: &str) -> Resul
     let mut count = 0;
     let mut failure: Option<Error> = None;
     tree.walk(TreeWalkMode::PreOrder, |root, e| {
-        let name = format!("{prefix}{root}{}", e.name().unwrap_or(""));
+        let name = format!("{prefix}{root}{}", String::from_utf8_lossy(e.name_bytes()));
         let r: Result<()> = (|| {
             match e.kind() {
                 Some(ObjectType::Tree) => {
