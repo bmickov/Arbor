@@ -363,6 +363,10 @@ mod imp {
                 (names.rsplit(':').next().unwrap_or(names).trim_start_matches("refs/heads/"), why)
             })
             .collect();
+        let tags: Vec<String> = refused.iter().filter(|(n, why)| n.starts_with("refs/tags/") && why.contains("already exists")).map(|(n, _)| n.to_string()).collect();
+        if !tags.is_empty() {
+            return Err(super::super::remote::tags_differ(&tags));
+        }
         if let Some((branch, why)) = refused.first() {
             let more = said(&done.err);
             if why.contains("stale info") {

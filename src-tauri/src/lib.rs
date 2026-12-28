@@ -677,6 +677,7 @@ async fn push(
     repo: String,
     branch: Option<String>,
     remote: Option<String>,
+    to: Option<String>,
     force: bool,
     lease: Option<bool>,
     set_upstream: bool,
@@ -685,12 +686,17 @@ async fn push(
 ) -> R<String> {
     let p = progress(&app, &repo);
     let (lease, skip_hooks) = (lease.unwrap_or(true), skip_hooks.unwrap_or(false));
-    blocking(move || git::remote::push(&repo, branch.as_deref(), remote.as_deref(), force, lease, set_upstream, skip_hooks, creds, p)).await
+    blocking(move || git::remote::push_to(&repo, branch.as_deref(), remote.as_deref(), to.as_deref(), force, lease, set_upstream, skip_hooks, creds, p)).await
 }
 #[tauri::command]
 async fn push_tag(app: AppHandle, repo: String, tag: String, remote: String, creds: Option<Creds>) -> R<()> {
     let p = progress(&app, &repo);
     blocking(move || git::remote::push_tag(&repo, &tag, &remote, creds, p)).await
+}
+#[tauri::command]
+async fn push_tags(app: AppHandle, repo: String, remote: String, creds: Option<Creds>) -> R<()> {
+    let p = progress(&app, &repo);
+    blocking(move || git::remote::push_tags(&repo, &remote, creds, p)).await
 }
 #[tauri::command]
 async fn checkout_request(app: AppHandle, repo: String, remote: String, server_ref: String, branch: String, creds: Option<Creds>) -> R<()> {
@@ -943,7 +949,7 @@ pub fn run() {
             delete_branch, delete_branches, unmerged_branches, rename_branch, set_upstream, create_tag, delete_tag,
             add_remote, remove_remote,
             merge, merge_into, squash_merge, abort_merge, rebase, rebase_branch, interactive_rebase,
-            fetch, pull, push, push_tag, checkout_request, delete_remote_tag, delete_remote_branch, stop_transfer, ask_reply, agents_list, write_message, stop_writing,
+            fetch, pull, push, push_tag, push_tags, checkout_request, delete_remote_tag, delete_remote_branch, stop_transfer, ask_reply, agents_list, write_message, stop_writing,
             stash_list, stash_save, stash_apply, stash_pop, stash_pop_latest, stash_drop_many, stash_branch,
             undo, redo, undo_list, undo_top,
             open_external, open_terminal, quit, update_context, update_check, update_install, startup_request, log_ui, desktop_entry,

@@ -206,7 +206,7 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     parts(a).cmp(&parts(b))
 }
 
-fn validate_name(name: &str) -> Result<()> {
+pub(super) fn validate_name(name: &str) -> Result<()> {
     if !git2::Branch::name_is_valid(name).unwrap_or(false) {
         return err(format!("'{name}' isn't a valid branch name."));
     }

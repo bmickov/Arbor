@@ -474,6 +474,9 @@ Click a group to expand it.
   upstream. Right-click a remote branch (or drag it onto the current one)
   for "Pull origin/x into main", with or without rebase. Pulling a branch
   that tracks nothing opens the dialog
+- **Push anywhere**: the ▾ beside Push pushes the current branch to one of
+  another name or on another remote (tracking it from then on, if you like),
+  force pushes, or pushes all your tags
 - **Sync**: pull, then push, in one click
 - **Check out a pull request** by its number or link (Quick Actions), from
   GitHub, GitLab, Codeberg, Gitea or Forgejo

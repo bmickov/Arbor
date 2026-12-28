@@ -590,9 +590,11 @@ fn push_refspecs(repo: &Repository, key: &str, remote: &str, specs: &[String], f
     po.remote_callbacks(cb);
     let pushed = r.push(specs, Some(&mut po));
     // libgit2 can't push to a repository with a working tree on this
-    // computer; git can (when that repository allows it).
+    // computer; git can (when that repository allows it). Nor, on Windows,
+    // to a folder with nothing new for it twice: the empty pack it writes
+    // each time is there already, and read-only.
     if let Err(e) = &pushed {
-        if e.message().contains("non-bare") {
+        if e.message().contains("non-bare") || e.message().contains("rename lockfile") {
             return push_with_git(repo, remote, specs);
         }
     }
@@ -622,7 +624,8 @@ fn push_with_git(repo: &Repository, remote: &str, specs: &[String]) -> Result<()
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(std::process::Stdio::null())
-        .arg("push")
+        // (The pre-push hook has had its say.)
+        .args(["push", "--no-verify"])
         // A remote can't be mistaken for an option, whatever it's called.
         .arg("--")
         .arg(remote)
@@ -689,6 +692,28 @@ pub fn push(
     creds: Option<Creds>,
     progress: Progress,
 ) -> Result<String> {
+    push_to(repo_path, branch, remote, None, force, lease, set_upstream, skip_hooks, creds, progress)
+}
+
+/// Push to the remote's branch `to`, whatever it's called here. (Without
+/// one: the branch this one tracks, or the branch of the same name, which
+/// it tracks from then on if it tracked nothing.)
+#[allow(clippy::too_many_arguments)]
+pub fn push_to(
+    repo_path: &str,
+    branch: Option<&str>,
+    remote: Option<&str>,
+    to: Option<&str>,
+    force: bool,
+    lease: bool,
+    set_upstream: bool,
+    skip_hooks: bool,
+    creds: Option<Creds>,
+    progress: Progress,
+) -> Result<String> {
+    if let Some(to) = to {
+        super::branches::validate_name(to)?;
+    }
     let Some(_guard) = PushGuard::take(repo_path) else {
         return err("A push is already running in this repository.");
     };
@@ -710,14 +735,16 @@ pub fn push(
             .or_else(|| remotes.first().cloned())
             .ok_or_else(|| Error::Msg("This repository has no remotes. Add one first.".into()))?;
         // Push to the upstream branch's name when it lives on this remote.
-        let dest = if upstream_remote.as_deref() == Some(remote.as_str()) {
+        let dest = if to.is_some() {
+            None
+        } else if upstream_remote.as_deref() == Some(remote.as_str()) {
             repo.branch_upstream_name(&refname).ok().and_then(|b| b.as_str().ok().map(|s| s.to_string()))
         } else {
             None
         };
         let dest_ref = dest
             .and_then(|d| d.strip_prefix(&format!("refs/remotes/{remote}/")).map(|s| format!("refs/heads/{s}")))
-            .unwrap_or_else(|| refname.clone());
+            .unwrap_or_else(|| to.map(|t| format!("refs/heads/{t}")).unwrap_or_else(|| refname.clone()));
         // Force with lease: only overwrite the remote branch if it's still where
         // we last saw it (our remote-tracking branch). If someone pushed since
         // our last fetch, their commits would be lost, so refuse instead.
@@ -737,7 +764,7 @@ pub fn push(
             )),
             e => e,
         })?;
-        if set_upstream || upstream_remote.is_none() {
+        if set_upstream || (to.is_none() && upstream_remote.is_none()) {
             let mut b = repo.find_branch(&branch, BranchType::Local)?;
             let short_dest = dest_ref.trim_start_matches("refs/heads/");
             let _ = b.set_upstream(Some(&format!("{remote}/{short_dest}")));
@@ -754,6 +781,49 @@ pub fn push_tag(repo_path: &str, tag: &str, remote: &str, creds: Option<Creds>, 
     let lock = repo_lock(&repo);
     let _turn = hold(&lock);
     push_refspecs(&repo, repo_path, remote, &[format!("refs/tags/{tag}:refs/tags/{tag}")], &Force::No, false, creds, progress)
+}
+
+/// Push every tag the remote doesn't have. Those it has stay as they are
+/// there; when they're something else here, the error names them.
+pub fn push_tags(repo_path: &str, remote: &str, creds: Option<Creds>, progress: Progress) -> Result<()> {
+    let repo = open(repo_path)?;
+    let lock = repo_lock(&repo);
+    let _turn = hold(&lock);
+    if repo.tag_names(None)?.is_empty() {
+        return Ok(());
+    }
+    if super::net::usable(&repo, false) {
+        return push_refspecs(&repo, repo_path, remote, &["refs/tags/*:refs/tags/*".into()], &Force::No, false, creds, progress);
+    }
+    let there = {
+        let (mut r, _) = push_remote(&repo, remote)?;
+        let cb = callbacks(repo.config()?, creds.clone(), progress.clone());
+        let conn = r.connect_auth(git2::Direction::Push, Some(cb), None).map_err(map_auth)?;
+        let there: HashMap<String, git2::Oid> = conn.list()?.iter().map(|h| (h.name().to_string(), h.oid())).collect();
+        there
+    };
+    let (mut new, mut other) = (vec![], vec![]);
+    for r in repo.references_glob("refs/tags/*")?.flatten() {
+        let (Ok(name), Some(id)) = (r.name(), r.target()) else { continue };
+        match there.get(name) {
+            None => new.push(format!("{name}:{name}")),
+            Some(o) if *o != id => other.push(name.to_string()),
+            Some(_) => {}
+        }
+    }
+    if !new.is_empty() {
+        push_refspecs(&repo, repo_path, remote, &new, &Force::No, false, creds, progress)?;
+    }
+    if other.is_empty() { Ok(()) } else { Err(tags_differ(&other)) }
+}
+
+/// Why tags weren't pushed that the remote has, pointing somewhere else.
+pub fn tags_differ(names: &[String]) -> Error {
+    let names: Vec<&str> = names.iter().map(|n| n.trim_start_matches("refs/tags/")).collect();
+    Error::Msg(match names.as_slice() {
+        [one] => format!("The remote has a tag {one} already, on something else. To replace it, delete it on the remote first."),
+        all => format!("The remote has these tags already, on something else: {}. To replace them, delete them on the remote first.", all.join(", ")),
+    })
 }
 
 /// Check out a pull (or merge) request: `server_ref` is where the server

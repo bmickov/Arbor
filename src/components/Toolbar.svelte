@@ -44,7 +44,7 @@
     if (items.length) menu.under((e.currentTarget as HTMLElement).getBoundingClientRect(), items, dir < 0 ? "Back to" : "Forward to");
   }
   const nothingToStash = $derived(!!st && !st.staged.length && !st.unstaged.length);
-  const pullOff = $derived(!!app.busy || !st?.branch || noRemote || unborn);
+  const remoteOff = $derived(!!app.busy || !st?.branch || noRemote || unborn);
   const stashOff = $derived(!!app.busy || unborn || midOperation || nothingToStash);
   const undoOff = $derived(!!app.busy || !app.undoTop);
   const undoMenuOff = $derived(!!app.busy || !(app.undoTop || app.redoTop));
@@ -138,20 +138,24 @@
     <button class="tool" onclick={() => act.fetchAll()} disabled={!!app.busy || noRemote} title={noRemote ? NO_REMOTE : `Fetch from all remotes${fetchedAgo}`}>
       <Icon name="fetch" /><span>Fetch</span>
     </button>
-    <div class="split" class:off={pullOff}>
-      <button class="tool" onclick={() => act.pull()} disabled={pullOff}
+    <div class="split" class:off={remoteOff}>
+      <button class="tool" onclick={() => act.pull()} disabled={remoteOff}
         title={noRemote ? NO_REMOTE : unborn ? NO_COMMIT : !st?.branch ? "Check out a branch to pull into it" : st?.upstream ? `Pull from ${st.upstream}` : "Choose a remote branch to pull from"}
         oncontextmenu={(e) => menu.fromEvent(e, pullMenu())}>
         <Icon name="pull" /><span>Pull</span>
         {#if st?.behind}<b class="count">{st.behind}</b>{/if}
       </button>
-      <button class="more" onclick={(e) => dropdown(e, pullMenu())} disabled={pullOff} aria-label="More ways to pull" title="Pull with the other mode, or from another branch"><Icon name="down" size={10} /></button>
+      <button class="more" onclick={(e) => dropdown(e, pullMenu())} disabled={remoteOff} aria-label="More ways to pull" title="Pull with the other mode, or from another branch"><Icon name="down" size={10} /></button>
     </div>
-    <button class="tool" onclick={() => act.push()} disabled={!!app.busy || !st?.branch || noRemote || unborn} title={noRemote ? NO_REMOTE : unborn ? NO_COMMIT : st?.upstream ? `Push to ${st.upstream}` : "Push and track a new remote branch"}>
-      <Icon name="push" /><span>Push</span>
-      {#if st?.ahead}<b class="count">{st.ahead}</b>{/if}
-    </button>
-    <button class="tool" onclick={act.sync} disabled={!!app.busy || !st?.branch || noRemote || unborn} title={noRemote ? NO_REMOTE : unborn ? NO_COMMIT : keyText(st?.upstream ? `Pull from ${st.upstream}, then push (Ctrl+Shift+Y)` : "Push and track a new remote branch (Ctrl+Shift+Y)")}>
+    <div class="split" class:off={remoteOff}>
+      <button class="tool" onclick={() => act.push()} disabled={remoteOff} title={noRemote ? NO_REMOTE : unborn ? NO_COMMIT : st?.upstream ? `Push to ${st.upstream}` : "Push and track a new remote branch"}
+        oncontextmenu={(e) => menu.fromEvent(e, act.pushItems())}>
+        <Icon name="push" /><span>Push</span>
+        {#if st?.ahead}<b class="count">{st.ahead}</b>{/if}
+      </button>
+      <button class="more" onclick={(e) => dropdown(e, act.pushItems())} disabled={remoteOff} aria-label="More ways to push" title="Push to another branch, force push, or push tags"><Icon name="down" size={10} /></button>
+    </div>
+    <button class="tool" onclick={act.sync} disabled={remoteOff} title={noRemote ? NO_REMOTE : unborn ? NO_COMMIT : keyText(st?.upstream ? `Pull from ${st.upstream}, then push (Ctrl+Shift+Y)` : "Push and track a new remote branch (Ctrl+Shift+Y)")}>
       <Icon name="sync" /><span>Sync</span>
     </button>
     <span class="gap"></span>

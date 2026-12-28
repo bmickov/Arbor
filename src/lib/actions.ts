@@ -266,16 +266,19 @@ function stashNotice(r: PullOutcome, path: string) {
   }
 }
 
+/** A branch on the remote with a name of its own: "origin/release" for main. */
+interface Dest { name: string; track: boolean }
+
 /** Push; resolves to true when the branch ended up on the remote. `path`:
  *  the repository (the open one unless a sync started elsewhere). */
-export async function push(branch?: string, remote?: string, forPullRequest = false, path = P()): Promise<boolean> {
+export async function push(branch?: string, remote?: string, forPullRequest = false, path = P(), to?: Dest): Promise<boolean> {
   const open = path === P();
   const target = branch ?? (open ? app.headBranch : null) ?? undefined;
   // Publishing a branch for the first time: offer to open a pull request.
   const first = open && !!target && !app.refs?.local.find((b) => b.name === target)?.upstream;
-  const host = first && !forPullRequest ? hostFor(remote ?? remoteOf(target)) : null;
+  const host = first && !forPullRequest && !to ? hostFor(remote ?? remoteOf(target)) : null;
   try {
-    const done = await app.run("Pushing", (c, at, skipHooks) => api.push(at!, { branch: target, remote, skipHooks }, c), {
+    const done = await app.run("Pushing", (c, at, skipHooks) => api.push(at!, { branch: target, remote, to: to?.name, setUpstream: to?.track, skipHooks }, c), {
       quiet: true,
       stop: true,
       path,
@@ -293,13 +296,14 @@ export async function push(branch?: string, remote?: string, forPullRequest = fa
     if (err.startsWith("REJECTED:")) {
       // Pulling brings commits into the checked-out branch only: for another
       // branch, fetch so its ahead/behind shows what's new, and leave it there.
-      const here = !!target && target === app.headBranch;
+      const here = !to && !!target && target === app.headBranch;
       const up = remote ? null : app.refs?.local.find((b) => b.name === target)?.upstream;
-      const dest = up ?? `${remote ?? remoteOf(target) ?? "origin"}/${target}`;
+      const dest = up ?? `${remote ?? remoteOf(target) ?? "origin"}/${to?.name ?? target}`;
       const r = await dialog.show({
         title: "The push was rejected",
         body: `${dest} has commits that ${target} doesn't. ` + (here
           ? "Pull to bring them in and push again, or force push to replace them with yours."
+          : to ? "Fetch to see them, or force push to replace them with yours."
           : `Check out ${target} and pull to bring them in, or force push to replace them with yours.`),
         confirm: here ? "Pull, then push" : "Fetch",
         extra: [{ id: "force", label: "Force push…", danger: true }],
@@ -311,7 +315,7 @@ export async function push(branch?: string, remote?: string, forPullRequest = fa
         }
         return (await pull()) && P() === path && app.headBranch === target ? push(target, remote, forPullRequest) : false;
       }
-      if (r.button === "force") return forcePush(target, remote);
+      if (r.button === "force") return forcePush(target, remote, to);
     } else if (!err.startsWith("AUTH")) {
       toasts.push("error", plainError(err));
     }
@@ -323,11 +327,11 @@ export async function push(branch?: string, remote?: string, forPullRequest = fa
  * Force push "with lease", like `git push --force-with-lease`: it only
  * overwrites the remote branch if nobody pushed to it since the last fetch.
  */
-export async function forcePush(branch?: string, remote?: string): Promise<boolean> {
+export async function forcePush(branch?: string, remote?: string, to?: Dest): Promise<boolean> {
   const target = branch ?? app.headBranch ?? undefined;
   const path = P();
   try {
-    const done = await app.run("Force pushing", (c, at, skipHooks) => api.push(at!, { branch: target, remote, force: true, skipHooks }, c), {
+    const done = await app.run("Force pushing", (c, at, skipHooks) => api.push(at!, { branch: target, remote, to: to?.name, setUpstream: to?.track, force: true, skipHooks }, c), {
       quiet: true,
       stop: true,
       success: (d) => `Force pushed to ${d}.`,
@@ -345,7 +349,7 @@ export async function forcePush(branch?: string, remote?: string): Promise<boole
       });
       if (r.button === "confirm") await fetchAll(null, path);
       if (r.button === "overwrite") {
-        const ok = await app.act("Force pushing", (c, at, skipHooks) => api.push(at!, { branch: target, remote, force: true, lease: false, skipHooks }, c), {
+        const ok = await app.act("Force pushing", (c, at, skipHooks) => api.push(at!, { branch: target, remote, to: to?.name, setUpstream: to?.track, force: true, lease: false, skipHooks }, c), {
           path,
           stop: true,
           success: (d) => `Force pushed to ${d}.`,
@@ -357,6 +361,64 @@ export async function forcePush(branch?: string, remote?: string): Promise<boole
     }
     return false;
   }
+}
+
+/** Push the current branch to one of another name, or on another remote. */
+export async function pushElsewhere() {
+  const branch = app.headBranch;
+  const remotes = (app.refs?.remotes ?? []).map((r) => r.name).sort((a, b) => b.length - a.length);
+  if (!branch || !remotes.length) return;
+  const split = (v: unknown) => {
+    const full = String(v ?? "").trim();
+    const remote = remotes.find((r) => full.startsWith(`${r}/`));
+    return remote ? { remote, name: full.slice(remote.length + 1) } : null;
+  };
+  const up = app.status?.upstream;
+  const r = await dialog.show({
+    title: `Push ${branch} to…`,
+    body: "A branch the remote doesn't have yet is created there.",
+    fields: [
+      { key: "to", label: "Remote branch", value: up ?? `${remoteOf(branch)}/${branch}`, placeholder: "origin/release" },
+      { key: "track", label: `Track it: pull and push ${branch} there from now on`, type: "checkbox", checked: !up },
+    ],
+    confirm: "Push",
+    validate: (v) => (split(v.to)?.name ? null : `Start with the remote: ${remotes.length === 1 ? `${remotes[0]}/${branch}` : `one of ${[...remotes].sort().join(", ")}`}.`),
+  });
+  const dest = split(r.values.to);
+  if (r.button === "confirm" && dest) await push(branch, dest.remote, false, P(), { name: dest.name, track: !!r.values.track });
+}
+
+/** Force push from the menu: say first what would go. */
+async function forcePushAsked() {
+  const st = app.status;
+  if (!st?.upstream) return;
+  const n = st.behind;
+  const ok = await dialog.confirm(
+    `Force push ${st.branch}?`,
+    `${st.upstream} is replaced with your ${st.branch}.` + (n ? ` The ${n === 1 ? "commit it has and you don't is" : `${n} commits it has and you don't are`} removed from it.` : "") +
+      " If someone pushed there since your last fetch, Arbor stops and tells you.",
+    "Force push", true);
+  if (ok) await forcePush(st.branch ?? undefined);
+}
+
+export async function pushTags(remote: string) {
+  await app.act("Pushing tags", (c, at) => api.pushTags(at!, remote, c), { stop: true, success: `${remote} has all your tags.` });
+}
+
+/** The ▾ beside Push, and right-clicking it. */
+export function pushItems(): MenuItem[] {
+  const st = app.status;
+  const remotes = app.refs?.remotes ?? [];
+  const up = st?.upstream;
+  return [
+    { label: up ? `Push to ${up}` : "Push", hint: "Ctrl+Shift+Up", action: () => push() },
+    { label: "Push to another branch…", action: pushElsewhere },
+    { label: "Force push…", danger: true, disabled: !up, action: forcePushAsked },
+    ...(app.refs?.tags.length ? [
+      { separator: true },
+      ...remotes.map((r) => ({ label: `Push all tags to ${r.name}`, action: () => pushTags(r.name) })),
+    ] : []),
+  ];
 }
 
 /**

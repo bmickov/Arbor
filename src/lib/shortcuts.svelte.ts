@@ -151,6 +151,7 @@ export const COMMANDS: Command[] = [
   { id: "pull", label: "Pull", group: "Remote", keys: ["Ctrl+Shift+Down"], repo: true, run: () => act.pull() },
   { id: "pullFrom", label: "Pull from another branch…", group: "Remote", keys: ["Ctrl+Shift+L"], repo: true, run: () => (app.pullDialog = { from: "" }) },
   { id: "push", label: "Push", group: "Remote", keys: ["Ctrl+Shift+Up"], repo: true, run: () => act.push() },
+  { id: "pushTo", label: "Push to another branch…", group: "Remote", keys: [], repo: true, run: onBranch(act.pushElsewhere) },
   { id: "sync", label: "Sync (pull, then push)", group: "Remote", keys: ["Ctrl+Shift+Y"], repo: true, run: () => act.sync() },
   { id: "request.new", label: "Create a pull request…", group: "Remote", keys: [], repo: true, run: onBranch(act.createPullRequest) },
   { id: "request.checkout", label: "Check out a pull request by number…", group: "Remote", keys: [], repo: true, run: () => act.checkoutRequest() },

@@ -419,13 +419,15 @@ export const api = {
   /** Pull into the current branch: its upstream, or `from` (a remote branch, "origin/feature"). `autostash` puts uncommitted changes aside and back. */
   pull: (repo: string, rebase: boolean, creds?: Creds, opts: { from?: string; autostash?: boolean } = {}) =>
     call<PullOutcome>("pull", { repo, rebase, creds, from: opts.from ?? null, autostash: opts.autostash ?? false }),
-  /** `force` pushes with lease (refuses if someone pushed since the last fetch) unless `lease` is false. */
-  push: (repo: string, opts: { branch?: string; remote?: string; force?: boolean; lease?: boolean; setUpstream?: boolean; skipHooks?: boolean }, creds?: Creds) =>
+  /** `to`: a branch of another name on the remote. `force` pushes with lease (refuses if someone pushed since the last fetch) unless `lease` is false. */
+  push: (repo: string, opts: { branch?: string; remote?: string; to?: string; force?: boolean; lease?: boolean; setUpstream?: boolean; skipHooks?: boolean }, creds?: Creds) =>
     call<string>("push", {
-      repo, branch: opts.branch ?? null, remote: opts.remote ?? null,
+      repo, branch: opts.branch ?? null, remote: opts.remote ?? null, to: opts.to ?? null,
       force: opts.force ?? false, lease: opts.lease ?? true, setUpstream: opts.setUpstream ?? false, skipHooks: opts.skipHooks ?? false, creds,
     }),
   pushTag: (repo: string, tag: string, remote: string, creds?: Creds) => call<void>("push_tag", { repo, tag, remote, creds }),
+  /** Push every tag the remote doesn't have. */
+  pushTags: (repo: string, remote: string, creds?: Creds) => call<void>("push_tags", { repo, remote, creds }),
   /** Check out a pull or merge request, kept by the server under `serverRef`, as `branch`. */
   checkoutRequest: (repo: string, remote: string, serverRef: string, branch: string, creds?: Creds) => call<void>("checkout_request", { repo, remote, serverRef, branch, creds }),
   deleteRemoteTag: (repo: string, tag: string, remote: string, creds?: Creds) => call<void>("delete_remote_tag", { repo, tag, remote, creds }),

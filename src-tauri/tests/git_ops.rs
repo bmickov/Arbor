@@ -4813,6 +4813,72 @@ fn undoing_the_first_commit_can_be_redone() {
 }
 
 #[test]
+fn pushing_to_a_branch_of_another_name() {
+    let r = Repo::new();
+    let server = tempfile::tempdir().unwrap();
+    Command::new("git").args(["init", "-q", "--bare", "-b", "main"]).arg(server.path()).status().unwrap();
+    r.git(&["remote", "add", "origin", server.path().to_str().unwrap()]);
+    r.write("a.txt", "one\n");
+    r.commit_all("one");
+    let push = |to: Option<&str>, force: bool, track: bool| git::remote::push_to(&r.path, None, Some("origin"), to, force, true, track, false, None, None).map_err(|e| e.to_string());
+    let there = |name: &str| r.git(&["ls-remote", "origin", &format!("refs/heads/{name}")]).split_whitespace().next().map(str::to_string);
+    let here = || Some(r.git(&["rev-parse", "HEAD"]).trim().to_string());
+    let tracks = || git::status::status(&r.path).unwrap().upstream;
+
+    // Once, without tracking it.
+    assert_eq!(push(Some("release/1.0"), false, false).unwrap(), "origin/release/1.0");
+    assert_eq!(there("release/1.0"), here());
+    assert_eq!(tracks(), None);
+    assert_eq!(there("main"), None);
+    // And tracking it from then on: a plain push goes there too.
+    push(Some("trunk"), false, true).unwrap();
+    assert_eq!(tracks().as_deref(), Some("origin/trunk"));
+    r.write("a.txt", "two\n");
+    r.commit_all("two");
+    assert_eq!(push(None, false, false).unwrap(), "origin/trunk");
+    assert_eq!(there("trunk"), here());
+    // The other one again: it still tracks trunk.
+    push(Some("release/1.0"), false, false).unwrap();
+    assert_eq!(tracks().as_deref(), Some("origin/trunk"));
+
+    r.git(&["commit", "-q", "--amend", "-m", "two, again"]);
+    assert!(push(Some("release/1.0"), false, false).unwrap_err().starts_with("REJECTED:"));
+    push(Some("release/1.0"), true, false).unwrap();
+    assert_eq!(there("release/1.0"), here());
+    assert_ne!(there("trunk"), here());
+    assert!(push(Some("not a..name"), false, false).unwrap_err().contains("isn't a valid branch name"));
+}
+
+#[test]
+fn pushing_all_tags_leaves_the_remotes_own_alone() {
+    let r = Repo::new();
+    let server = tempfile::tempdir().unwrap();
+    Command::new("git").args(["init", "-q", "--bare"]).arg(server.path()).status().unwrap();
+    r.git(&["remote", "add", "origin", server.path().to_str().unwrap()]);
+    r.write("a.txt", "one\n");
+    r.commit_all("one");
+    git::remote::push_tags(&r.path, "origin", None, None).unwrap();
+    r.git(&["tag", "v1"]);
+    r.git(&["tag", "-a", "v2", "-m", "second"]);
+    git::remote::push_tags(&r.path, "origin", None, None).unwrap();
+    let there = || r.git(&["ls-remote", "--tags", "--refs", "origin"]);
+    let first = there();
+    assert_eq!(first.lines().count(), 2);
+    git::remote::push_tags(&r.path, "origin", None, None).unwrap();
+
+    // v1 is something else here now; v3 is new.
+    r.write("a.txt", "two\n");
+    r.commit_all("two");
+    r.git(&["tag", "-f", "v1"]);
+    r.git(&["tag", "v3"]);
+    let e = git::remote::push_tags(&r.path, "origin", None, None).unwrap_err().to_string();
+    assert!(e.contains("has a tag v1 already"), "{e}");
+    let now = there();
+    assert_eq!(now.lines().count(), 3);
+    assert_eq!(now.lines().next(), first.lines().next(), "v1 is as it was");
+}
+
+#[test]
 fn a_deleted_branch_comes_back_with_its_settings() {
     let r = Repo::new();
     r.write("a.txt", "one\n");
