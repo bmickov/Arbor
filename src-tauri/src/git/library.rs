@@ -67,12 +67,7 @@ fn read() -> Library {
 
 fn write(lib: &Library) -> Result<()> {
     if let Some(f) = file() {
-        if let Some(dir) = f.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = f.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(lib)?)?;
-        std::fs::rename(tmp, f)?;
+        super::write_whole(&f, serde_json::to_string_pretty(lib)?.as_bytes())?;
     }
     Ok(())
 }
@@ -207,7 +202,11 @@ fn summarize(path: &str) -> Summary {
     let mut repo = match Repository::open(path) {
         Ok(r) => r,
         Err(e) => {
-            s.error = Some(if Path::new(path).exists() { e.message().to_string() } else { "Folder not found".into() });
+            s.error = Some(match e.code() {
+                _ if !Path::new(path).exists() => "Folder not found".into(),
+                git2::ErrorCode::Owner => "Belongs to another user (safe.directory)".into(),
+                _ => super::git_message(&e),
+            });
             return s;
         }
     };

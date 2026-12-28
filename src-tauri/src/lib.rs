@@ -49,8 +49,8 @@ fn progress(app: &AppHandle, repo: &str) -> Progress {
 // ------------------------------------------------------------------ repos
 
 #[tauri::command]
-async fn open_repo(path: String) -> R<git::repo::RepoInfo> {
-    blocking(move || git::repo::open_repo(&path)).await
+async fn open_repo(path: String, again: Option<bool>) -> R<git::repo::RepoInfo> {
+    blocking(move || if again.unwrap_or(false) { git::repo::find_repo(&path) } else { git::repo::open_repo(&path) }).await
 }
 #[tauri::command]
 async fn init_repo(path: String) -> R<git::repo::RepoInfo> {
@@ -60,14 +60,6 @@ async fn init_repo(path: String) -> R<git::repo::RepoInfo> {
 async fn clone_repo(app: AppHandle, url: String, dest: String, submodules: Option<bool>, creds: Option<Creds>) -> R<git::repo::RepoInfo> {
     let p = progress(&app, &dest);
     blocking(move || git::repo::clone_repo(&url, &dest, submodules.unwrap_or(false), creds, p)).await
-}
-#[tauri::command]
-fn recent_repos() -> Vec<git::repo::RecentRepo> {
-    git::repo::recent()
-}
-#[tauri::command]
-fn forget_repo(path: String) {
-    git::repo::forget(&path)
 }
 
 // ----------------------------------------------------------------- library
@@ -776,7 +768,9 @@ async fn undo_list(repo: String) -> R<Vec<git::undo::Entry>> {
 /// to stderr, so problems in the UI show up when Arbor runs from a terminal.
 #[tauri::command]
 fn log_ui(level: String, message: String) {
-    eprintln!("[arbor ui {level}] {message}");
+    // Without what a terminal would act on: a message can quote a repository.
+    let plain: String = format!("[arbor ui {level}] {message}").chars().filter(|c| !c.is_control() || *c == '\n').collect();
+    eprintln!("{plain}");
 }
 
 /// What the command line asked to show (`arbor ~/code/project`), if anything.
@@ -916,7 +910,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            open_repo, init_repo, clone_repo, recent_repos, forget_repo,
+            open_repo, init_repo, clone_repo,
             library_get, library_save, library_add_many, scan_folder, repo_summaries,
             get_status, glance, diff_unstaged, diff_staged, file_at,
             stage_files, unstage_files, stage_all, unstage_all, discard_files,

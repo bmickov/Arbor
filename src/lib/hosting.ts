@@ -20,7 +20,15 @@ export function webUrl(remote: string): string | null {
     remote.match(/^git@([^:]+):(.+?)(?:\.git)?\/?$/) ??
     remote.match(/^ssh:\/\/(?:[^@]+@)?([^/:]+)(?::\d+)?\/(.+?)(?:\.git)?\/?$/) ??
     remote.match(/^https?:\/\/(?:[^@/]+@)?([^/]+)\/(.+?)(?:\.git)?\/?$/);
-  return m ? `https://${m[1]}/${m[2]}` : null;
+  if (!m) return null;
+  // A server on your own network may have no https.
+  const web = `${/^http:/.test(remote) ? "http" : "https"}://${m[1]}/${m[2]}`;
+  try {
+    new URL(web);
+    return web;
+  } catch {
+    return null;
+  }
 }
 
 /** Recognise the hosting service from a remote URL; null for anything else. */

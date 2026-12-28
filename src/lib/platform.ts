@@ -2,6 +2,7 @@
 // shown: shortcut labels and file paths.
 
 import { homeDir } from "@tauri-apps/api/path";
+import { fullPath } from "./paths";
 
 const ua = typeof navigator === "undefined" ? "" : `${navigator.platform} ${navigator.userAgent}`;
 export const IS_MAC = /Mac/i.test(ua);
@@ -26,6 +27,9 @@ export function shortPath(p: string): string {
   if (h && (same(s, h) || same(s.slice(0, h.length + 1), `${h}/`))) s = `~${s.slice(h.length)}`;
   return IS_WINDOWS ? s.replace(/\//g, "\\") : s;
 }
+
+/** A folder someone typed, as a full path (see paths.ts). */
+export const typedPath = (text: string, base?: string) => fullPath(text, home, base);
 
 /** An example project path for placeholders. */
 export const EXAMPLE_PATH = IS_WINDOWS ? "C:\\Users\\you\\code\\project" : IS_MAC ? "/Users/you/code/project" : "/home/you/code/project";

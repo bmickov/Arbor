@@ -8,7 +8,7 @@ import { relTime } from "./format";
 import { branchUrl, commitUrl, fileUrl, hostOf, newPullRequestUrl, pullRequestsUrl, requestNumber, requestRef, type Host } from "./hosting";
 import { newsText } from "./news";
 import { library } from "./library.svelte";
-import { keyText } from "./platform";
+import { keyText, typedPath } from "./platform";
 import { app, plainError } from "./state.svelte";
 import { tidy } from "./tidy.svelte";
 import { tick } from "svelte";
@@ -1454,7 +1454,8 @@ export async function addWorktree(branch?: string) {
   if (r.button !== "confirm") return;
   const name = String(r.values.branch).trim();
   const exists = !!app.refs?.local.some((x) => x.name === name);
-  const folder = String(r.values.folder ?? "").trim() || worktreeFolder(name);
+  const typed = String(r.values.folder ?? "").trim();
+  const folder = (typed && typedPath(typed, P())) || worktreeFolder(name);
   const made = await app.act("Creating worktree", () => api.addWorktree(P(), folder, name, !exists, null), {
     success: `${exists ? "Checked out" : "Created"} ${name} in ${folder}.`,
   });

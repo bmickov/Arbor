@@ -48,7 +48,7 @@
   let ignoreSaved = $state("");
   async function loadIgnore() {
     if (ignore !== ignoreSaved) return;
-    ignore = ignoreSaved = await api.readIgnore(app.path).catch(() => "");
+    ignore = ignoreSaved = await api.readIgnore(app.path).catch((e) => (toasts.push("error", String(e)), ""));
   }
   async function saveIgnore() {
     try {

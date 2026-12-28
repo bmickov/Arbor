@@ -13,10 +13,11 @@ import {
 } from "./api";
 import { library } from "./library.svelte";
 import { newsDetail, newsText } from "./news";
-import { IS_WINDOWS } from "./platform";
+import { IS_MAC, IS_WINDOWS } from "./platform";
 import { placeFrom, successor, type Place } from "./place";
 import { applyTheme, type ThemeId } from "./themes";
 import { dialog, toasts, type Toast } from "./ui.svelte";
+import { escapeHtml } from "./worddiff";
 
 export type View = "changes" | "history" | "stashes" | "review" | "reflog" | "compare" | "browse";
 
@@ -537,8 +538,14 @@ class App {
     return this.repo?.path ?? "";
   }
 
-  /** Open a repository in a tab (switching to it if it's already open). */
-  async open(path: string, opts: { background?: boolean; ui?: TabUI | null } = {}) {
+  /** Open several repositories in tabs, in order, and show the first. */
+  async openAll(paths: string[]) {
+    for (const [i, p] of paths.entries()) await this.open(p, { background: i > 0, after: paths[i - 1] });
+  }
+
+  /** Open a repository in a tab (switching to it if it's already open).
+   *  `after`: next to this one's tab, rather than the current one. */
+  async open(path: string, opts: { background?: boolean; ui?: TabUI | null; after?: string } = {}) {
     let info: RepoInfo;
     try {
       info = await api.openRepo(path);
@@ -554,7 +561,8 @@ class App {
     }
     const name = library.repos.find((r) => r.path === info.path)?.name ?? info.name;
     // Open next to the current tab, like a browser.
-    const at = this.active >= 0 ? this.active + 1 : this.tabs.length;
+    const beside = this.tabs.findIndex((t) => t.path === opts.after);
+    const at = beside >= 0 ? beside + 1 : this.active >= 0 ? this.active + 1 : this.tabs.length;
     this.tabs.splice(at, 0, { path: info.path, name, saved: opts.ui ? { ...opts.ui } : null });
     if (this.active >= at) this.active++;
     this.persistTabs();
@@ -862,7 +870,7 @@ class App {
       this.layout = { ...structuredClone(DEFAULT_LAYOUT), ...session.layout, sections: { ...DEFAULT_LAYOUT.sections, ...session.layout?.sections }, folders: { ...session.layout?.folders }, sizes: { ...session.layout?.sizes } };
       for (const t of session.tabs) {
         try {
-          const info = await api.openRepo(t.path);
+          const info = await api.openRepo(t.path, true);
           if (this.tabs.some((x) => x.path === info.path)) continue;
           const name = library.repos.find((r) => r.path === info.path)?.name ?? info.name;
           this.tabs.push({ path: info.path, name, saved: t.ui ? { ...t.ui } : null });
@@ -1255,7 +1263,8 @@ class App {
       const n = await import("@tauri-apps/plugin-notification");
       let ok = await n.isPermissionGranted();
       if (!ok) ok = (await n.requestPermission()) === "granted";
-      if (ok) n.sendNotification({ title, body });
+      // Linux desktops read markup in it, and a branch can be called "<b>x".
+      if (ok) n.sendNotification({ title, body: IS_MAC || IS_WINDOWS ? body : escapeHtml(body) });
     } catch {
       // Notifications aren't available on this desktop.
     }

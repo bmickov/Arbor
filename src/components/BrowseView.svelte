@@ -131,8 +131,9 @@
     const from = Math.max(lead < 0 ? 0 : lead, (m.ranges[0]?.[0] ?? 0) - 12);
     const cut = from > Math.max(lead, 0);
     const text = (cut ? "…" : "") + chars.slice(from).join("");
-    const shift = from - (cut ? 1 : 0);
-    return markRanges(null, text, m.ranges.map(([a, b]) => [a - shift, b - shift] as [number, number]).filter(([a]) => a >= 0));
+    // The ranges count characters; markRanges, as strings do, counts an emoji as two.
+    const at = (i: number) => (cut ? 1 : 0) + chars.slice(from, i).join("").length;
+    return markRanges(null, text, m.ranges.filter(([a]) => a >= from).map(([a, b]) => [at(a), at(b)] as [number, number]));
   }
 
   async function show(path: string, line = 0) {

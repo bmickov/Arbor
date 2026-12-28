@@ -3,7 +3,7 @@
 
 import { listen } from "@tauri-apps/api/event";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
-import { EXAMPLE_PATH } from "./platform";
+import { EXAMPLE_PATH, typedPath } from "./platform";
 import { api, type Bookmark, type Creds, type Group, type Library, type RepoSummary } from "./api";
 import { dialog, toasts, type Toast } from "./ui.svelte";
 
@@ -160,7 +160,7 @@ class LibraryState {
       toasts.push("info", found.length ? "All repositories in that folder are already in your list." : `No Git repositories were found in ${dir}.`);
       return;
     }
-    const folderName = dir.replace(/\/+$/, "").split("/").pop() || dir;
+    const folderName = dir.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || dir;
     const r = await dialog.show({
       title: `Found ${fresh.length} ${fresh.length === 1 ? "repository" : "repositories"}`,
       body: fresh.slice(0, 12).map((p) => p.replace(dir.replace(/\/+$/, "") + "/", "")).join("\n") + (fresh.length > 12 ? `\n…and ${fresh.length - 12} more` : ""),
@@ -194,11 +194,15 @@ class LibraryState {
         { key: "submodules", label: "Clone its submodules too", type: "checkbox", checked: true },
       ],
       confirm: "Clone",
-      validate: (v) => (String(v.url ?? "").trim() ? null : "Enter the repository URL."),
+      validate: (v) => {
+        if (!String(v.url ?? "").trim()) return "Enter the repository URL.";
+        const to = String(v.dest ?? "").trim();
+        return !to || typedPath(to) ? null : `Enter the folder's full path, like ${EXAMPLE_PATH}.`;
+      },
     });
     if (r.button !== "confirm") return null;
     const url = String(r.values.url).trim();
-    let dest = String(r.values.dest ?? "").trim();
+    let dest = typedPath(String(r.values.dest ?? "")) ?? "";
     if (!dest) {
       const parent = await pickFolder({ directory: true, title: "Choose where to clone into" });
       if (typeof parent !== "string") return null;

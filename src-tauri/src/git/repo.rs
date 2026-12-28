@@ -1,9 +1,9 @@
-//! Opening, creating and cloning repositories, plus the recent-repos list.
+//! Opening, creating and cloning repositories.
 
 use super::{err, Error, Result};
 use git2::Repository;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -33,11 +33,19 @@ fn info(repo: &Repository) -> Result<RepoInfo> {
     Ok(RepoInfo { path, name })
 }
 
-/// Open the repository containing `path` (searching parent folders).
+/// The repository containing `path` (searching parent folders).
+pub fn find_repo(path: &str) -> Result<RepoInfo> {
+    let repo = Repository::discover(path).map_err(|e| match e.code() {
+        git2::ErrorCode::NotFound => Error::Msg(format!("{path} isn't inside a Git repository.")),
+        // There's one, but it can't be opened: say why.
+        _ => e.into(),
+    })?;
+    info(&repo)
+}
+
+/// Open the repository containing `path`, which puts it on the list of recent ones.
 pub fn open_repo(path: &str) -> Result<RepoInfo> {
-    let repo = Repository::discover(path)
-        .map_err(|_| Error::Msg(format!("{path} isn't inside a Git repository.")))?;
-    let i = info(&repo)?;
+    let i = find_repo(path)?;
     remember(&i);
     Ok(i)
 }
@@ -56,6 +64,9 @@ pub fn init_repo(path: &str) -> Result<RepoInfo> {
 pub fn clone_repo(url: &str, dest: &str, submodules: bool, creds: Option<super::remote::Creds>, progress: super::remote::Progress) -> Result<RepoInfo> {
     if Path::new(dest).exists() && std::fs::read_dir(dest)?.next().is_some() {
         return err(format!("{dest} already exists and isn't empty."));
+    }
+    if !Path::new(dest).is_absolute() {
+        return err(format!("Choose where to clone to by its full path ('{dest}' could be anywhere)."));
     }
     super::remote::check_local_url(url, "")?;
     if super::net::installed() {
@@ -81,35 +92,14 @@ pub fn clone_repo(url: &str, dest: &str, submodules: bool, creds: Option<super::
     Ok(i)
 }
 
-fn recent_file() -> Option<PathBuf> {
-    super::config_dir().map(|d| d.join("recent.json"))
-}
-
+/// The list of recent repositories older versions kept, for the first start
+/// with a library.
 pub fn recent() -> Vec<RecentRepo> {
-    let Some(f) = recent_file() else { return vec![] };
-    let list: Vec<RecentRepo> = std::fs::read_to_string(f)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
+    let Some(f) = super::config_dir().map(|d| d.join("recent.json")) else { return vec![] };
+    let list: Vec<RecentRepo> = std::fs::read_to_string(f).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     list.into_iter().filter(|r| Path::new(&r.path).join(".git").exists()).collect()
 }
 
 fn remember(i: &RepoInfo) {
     super::library::touch(&i.path, &i.name);
-    let Some(f) = recent_file() else { return };
-    let mut list = recent();
-    list.retain(|r| r.path != i.path);
-    list.insert(0, RecentRepo { path: i.path.clone(), name: i.name.clone(), opened: chrono::Utc::now().timestamp() });
-    list.truncate(20);
-    if let Some(dir) = f.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(f, serde_json::to_string_pretty(&list).unwrap_or_default());
-}
-
-pub fn forget(path: &str) {
-    let Some(f) = recent_file() else { return };
-    let mut list = recent();
-    list.retain(|r| r.path != path);
-    let _ = std::fs::write(f, serde_json::to_string_pretty(&list).unwrap_or_default());
 }

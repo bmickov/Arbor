@@ -4,7 +4,6 @@
 import { invoke } from "@tauri-apps/api/core";
 
 export interface RepoInfo { path: string; name: string }
-export interface RecentRepo { path: string; name: string; opened: number }
 /** What desktop_entry did: see src-tauri/src/desktop.rs. */
 export type DesktopIntegration = "unsupported" | "packaged" | "development" | "installed" | "removed";
 export interface Group { id: string; name: string; collapsed: boolean }
@@ -265,11 +264,10 @@ export interface OpenRequest {
 }
 
 export const api = {
-  openRepo: (path: string) => call<RepoInfo>("open_repo", { path }),
+  /** `again`: a tab from last time, which isn't news to the list of recent repositories. */
+  openRepo: (path: string, again = false) => call<RepoInfo>("open_repo", { path, again }),
   initRepo: (path: string) => call<RepoInfo>("init_repo", { path }),
   cloneRepo: (url: string, dest: string, submodules: boolean, creds?: Creds) => call<RepoInfo>("clone_repo", { url, dest, submodules, creds }),
-  recentRepos: () => call<RecentRepo[]>("recent_repos"),
-  forgetRepo: (path: string) => call<void>("forget_repo", { path }),
 
   library: () => call<Library>("library_get"),
   saveLibrary: (library: Library) => call<void>("library_save", { library }),

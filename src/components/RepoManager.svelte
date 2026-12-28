@@ -116,6 +116,8 @@
     app.open(path, { background });
   }
 
+  const openAll = (paths: string[]) => app.openAll(paths.filter((p) => library.summaries[p]?.ok !== false));
+
   const targets = (path: string) => (selected.has(path) ? [...selected] : [path]);
 
   // Rows a context menu is about, highlighted while it's open.
@@ -143,7 +145,7 @@
     menuFor = new Set(paths);
     menu.fromEvent(e, [
       ...(many
-        ? [{ label: `Open ${paths.length} in tabs`, action: () => paths.forEach((p, i) => openRepo(p, i > 0)) }]
+        ? [{ label: `Open ${paths.length} in tabs`, action: () => openAll(paths) }]
         : [
             { label: "Open", disabled: missing, action: () => openRepo(path) },
             { label: "Open in background tab", disabled: missing, action: () => openRepo(path, true) },
@@ -169,7 +171,7 @@
   function groupMenu(e: MouseEvent, id: string) {
     const paths = library.repos.filter((r) => r.group === id).map((r) => r.path);
     menu.fromEvent(e, [
-      { label: "Open all in tabs", disabled: !paths.length, action: () => paths.forEach((p, i) => openRepo(p, i > 0)) },
+      { label: "Open all in tabs", disabled: !paths.length, action: () => openAll(paths) },
       { label: "Fetch all in group", disabled: !paths.length, action: () => library.fetchAll(paths) },
       { label: "Pull all in group", disabled: !paths.length || !!library.bulk, action: () => library.pullAll(paths, { rebase: app.settings.pullRebase, autostash: app.settings.pullAutostash, busy: app.busyIn }) },
       { label: "Push all in group", disabled: !paths.length || !!library.bulk, action: () => library.pushAll(paths, { busy: app.busyIn }) },
@@ -478,7 +480,7 @@
         {/if}
         {#if selected.size}
           <span class="sel"><b>{selected.size}</b> selected <span class="faint">· drag onto a group, or right-click for more</span></span>
-          <button class="btn small" onclick={() => [...selected].forEach((p, i) => openRepo(p, i > 0))}>Open in tabs</button>
+          <button class="btn small" onclick={() => openAll([...selected])}>Open in tabs</button>
           <button class="btn small" onclick={removeSelected}>Remove…</button>
           <button class="btn small" onclick={() => (selected = new Set())}>Clear</button>
         {/if}
