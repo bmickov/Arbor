@@ -48,7 +48,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-15, windows-latest]
+        # An Intel Mac: GitHub regularly has no Apple silicon one free, and the
+        # job is then given up without having run.
+        os: [ubuntu-22.04, macos-15-intel, windows-latest]
     steps:
       - uses: actions/checkout@v7
 

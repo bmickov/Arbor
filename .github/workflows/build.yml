@@ -38,8 +38,9 @@ jobs:
             args: --bundles deb,rpm,appimage
           - name: macOS (Apple silicon and Intel)
             # A fixed image rather than macos-latest, which moves to each new
-            # macOS release.
-            os: macos-15
+            # macOS release. An Intel one, as those are easier to get (see
+            # ci.yml); the app is built for both.
+            os: macos-15-intel
             artifact: arbor-macos-universal
             args: --target universal-apple-darwin --bundles app,dmg
             rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
