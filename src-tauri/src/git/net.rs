@@ -313,7 +313,7 @@ mod imp {
         if quiet {
             // Nothing extra for work nobody asked for: no hooks, helpers
             // with windows of their own, submodules or tidying up.
-            c.args(unasked::QUIET).args(["-c", "credential.interactive=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"]);
+            c.args(unasked::quiet()).args(["-c", "credential.interactive=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"]);
         }
         c.args(["fetch", "--progress"]);
         if quiet {

@@ -10,7 +10,25 @@ use git2::{ConfigLevel, Repository};
 use std::process::{Command, Stdio};
 
 /// What keeps git from starting the repository's hooks and file watcher.
-pub const QUIET: [&str; 4] = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
+pub fn quiet() -> [String; 4] {
+    ["-c".into(), format!("core.hooksPath={}", no_hooks()), "-c".into(), "core.fsmonitor=false".into()]
+}
+
+/// Where git is told to look for hooks: a file, so there's nothing in it, and
+/// nothing can be put in it. Git LFS tries to: whenever a file goes through
+/// it, it installs its hooks, and makes the folder for them.
+#[cfg(not(windows))]
+fn no_hooks() -> String {
+    "/dev/null".into()
+}
+
+/// On Windows "/dev/null" is a folder "dev" on the drive to git, and in the
+/// working tree to Git LFS. This file is always there, and always a file.
+#[cfg(windows)]
+fn no_hooks() -> String {
+    let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    format!(r"{windows}\System32\kernel32.dll")
+}
 
 /// A git command in `repo` for work nobody asked for. None when there's no
 /// git, or when even reading could start something: in a partial clone git
@@ -20,7 +38,7 @@ pub fn command(repo: &Repository) -> Option<Command> {
         return None;
     }
     let mut c = crate::platform::quiet_command("git");
-    c.current_dir(repo.workdir().unwrap_or(repo.path())).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null()).args(QUIET);
+    c.current_dir(repo.workdir().unwrap_or(repo.path())).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null()).args(quiet());
     Some(c)
 }
 
@@ -70,4 +88,15 @@ pub fn names_filters(repo: &Repository) -> bool {
 /// Objects can be missing, to be fetched when git needs them.
 fn partial(repo: &Repository) -> bool {
     own_setting(repo, |k, v| k == "extensions.partialclone" || (k.starts_with("remote.") && k.ends_with(".promisor") && git2::Config::parse_bool(v).unwrap_or(true)))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hooks_are_looked_for_in_a_file() {
+        let path = super::no_hooks();
+        let path = std::path::Path::new(&path);
+        assert!(path.is_absolute(), "{path:?} is somewhere in the repository to Git LFS");
+        assert!(path.exists() && !path.is_dir(), "{path:?} could become a folder");
+    }
 }
