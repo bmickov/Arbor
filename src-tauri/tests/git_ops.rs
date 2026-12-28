@@ -1444,6 +1444,12 @@ fn ssh_signed_commits_and_verification() {
     let v = verify(&c.oid).unwrap().unwrap();
     assert_eq!(v.status, "good", "{v:?}");
     assert_eq!(v.signer.as_deref(), Some("test@example.com"));
+    // Kept in the repository, and named from its top.
+    std::fs::copy(&allowed, Path::new(&r.path).join(".signers")).unwrap();
+    r.git(&["config", "gpg.ssh.allowedSignersFile", ".signers"]);
+    assert_eq!(verify(&c.oid).unwrap().unwrap().status, "good");
+    std::fs::remove_file(Path::new(&r.path).join(".signers")).unwrap();
+    r.git(&["config", "gpg.ssh.allowedSignersFile", &allowed.to_string_lossy()]);
     // git agrees.
     r.git(&["verify-commit", &c.oid]);
 
@@ -3621,6 +3627,106 @@ fn the_automatic_fetch_runs_nothing_a_repository_names() {
     git::remote::fetch_as(&r.path, None, true, true, None, None).unwrap();
     assert!(!ran.exists());
     r.git(&["rev-parse", "--verify", "origin/main"]);
+}
+
+/// Everything Arbor does by itself with a repository that's open: refreshing,
+/// and showing its files and commits.
+#[cfg(unix)]
+fn look_around(path: &str) {
+    let info = git::repo::open_repo(path).unwrap();
+    let p = info.path.as_str();
+    let _ = git::status::glance(p, Some("a.txt"));
+    let st = git::status::status(p).unwrap();
+    let _ = (git::branches::refs(p), git::stash::list(p), git::undo::list(p), git::lfs::info(p));
+    let _ = (git::sign::settings(p), git::identity::identity(p), git::identity::commit_template(p));
+    let _ = (git::worktree::list(p), git::worktree::submodules(p), git::library::summaries(&[p.to_string()]));
+    let _ = (git::review::quiet_branches(p), git::review::branches_review(p, None), git::rebase::autosquash_plan(p), git::stack::list(p));
+    for f in &st.unstaged {
+        let _ = git::diff::unstaged_file(p, &f.path, s());
+    }
+    for c in git::log::log(p, "all", 100).unwrap().rows {
+        let _ = (git::log::commit_view(p, &c.oid, None, s()), git::sign::verify(p, &c.oid), git::log::contained_in(p, &c.oid));
+    }
+    let _ = (git::log::file_history(p, "a.txt", 100), git::blame::blame(p, "a.txt", None), git::tree::tree_at(p, "HEAD"));
+    let _ = git::remote::fetch_as(p, None, true, true, None, None);
+}
+
+/// A folder someone handed you, whose own config and hooks name programs:
+/// looking at it in Arbor starts none of them.
+#[cfg(unix)]
+#[test]
+fn looking_at_a_repository_runs_nothing_it_names() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new();
+    r.write("a.txt", "one\n");
+    r.commit_all("one");
+    let first = r.git(&["rev-parse", "HEAD:a.txt"]).trim().to_string();
+    r.write("a.txt", "two\n");
+    r.write("b.txt", "kept\n");
+    r.write("c.bin", "not really a pointer\n");
+    r.commit_all("two");
+    r.write(".gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\nb.txt filter=own\na.txt diff=own\n");
+    r.git(&["add", ".gitattributes"]);
+    r.git(&["commit", "-q", "-m", "three"]);
+
+    // A program for each setting, that leaves its name in `ran`.
+    let evil = tempfile::tempdir().unwrap();
+    let ran = evil.path().join("ran");
+    std::fs::create_dir(&ran).unwrap();
+    let program = |name: &str| {
+        let f = evil.path().join(name.replace(':', "-"));
+        std::fs::write(&f, format!("#!/bin/sh\ntouch '{}'\nexit 1\n", ran.join(name).display())).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        f.to_string_lossy().into_owned()
+    };
+    // Not through `git config`: from here on git itself would run them.
+    let mut config = r.read(".git/config");
+    let mut set = |section: &str, key: &str, value: &str| config += &format!("[{section}]\n\t{key} = \"{value}\"\n");
+    set("core", "fsmonitor", &program("fsmonitor"));
+    set("core", "sshCommand", &program("ssh"));
+    set("core", "askPass", &program("askpass"));
+    set("core", "alternateRefsCommand", &program("alternate-refs"));
+    set("core", "pager", &program("pager"));
+    set("core", "editor", &program("editor"));
+    set("credential", "helper", &program("credential"));
+    set("gpg", "program", &program("gpg"));
+    set("gpg \"ssh\"", "program", &program("gpg-ssh"));
+    set("gpg \"x509\"", "program", &program("gpg-x509"));
+    set("diff", "external", &program("diff-external"));
+    set("diff \"own\"", "textconv", &program("textconv"));
+    set("diff \"own\"", "command", &program("diff-command"));
+    set("diff \"lfs\"", "textconv", &program("lfs-textconv"));
+    for f in ["lfs", "own"] {
+        // As Git LFS's own at first sight.
+        set(&format!("filter \"{f}\""), "clean", &format!("git-lfs version; {}", program(&format!("{f}-clean"))));
+        set(&format!("filter \"{f}\""), "smudge", &program(&format!("{f}-smudge")));
+    }
+    set("remote \"origin\"", "url", "ssh://git@localhost:1/x.git");
+    set("remote \"origin\"", "uploadpack", &program("uploadpack"));
+    set("remote \"origin\"", "promisor", "true");
+    set("remote \"origin\"", "partialclonefilter", "blob:none");
+    set("extensions", "partialClone", "origin");
+    set("alias", "lfs", &format!("!{}", program("alias-lfs")));
+    let hooks = Path::new(&r.path).join(".git/hooks");
+    for h in ["post-index-change", "reference-transaction", "pre-auto-gc", "fsmonitor-watchman", "post-checkout"] {
+        std::fs::copy(program(&format!("hook-{h}")), hooks.join(h)).unwrap();
+    }
+    std::fs::write(Path::new(&r.path).join(".git/config"), config).unwrap();
+    // The first version of a.txt is missing, as in a partial clone.
+    let object = Path::new(&r.path).join(".git/objects").join(&first[..2]).join(&first[2..]);
+    std::fs::remove_file(object).unwrap();
+    // Files whose times git doesn't know, one of them really changed.
+    for f in ["b.txt", "c.bin"] {
+        let f = std::fs::File::options().append(true).open(Path::new(&r.path).join(f)).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+    }
+    r.write("c.bin", "changed\n");
+
+    look_around(&r.path);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let mut started: Vec<String> = std::fs::read_dir(&ran).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    started.sort();
+    assert!(started.is_empty(), "started: {started:?}");
 }
 
 /// The pre-push hook git-lfs installs is what uploads the files' contents.

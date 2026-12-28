@@ -99,13 +99,12 @@ fn refresh_stat_cache_later(repo: &Repository, took: std::time::Duration) {
         return;
     }
     let Some(dir) = repo.workdir().map(|d| d.to_path_buf()) else { return };
-    // Refreshing runs the clean filters of changed files. Arbor starts this
-    // on its own, so never where the repository's config names filter
-    // programs of its own (other than Git LFS's): opening a folder someone
-    // handed you shouldn't run whatever its .git/config says.
-    if foreign_filters(repo) {
+    // Refreshing puts changed files through their filters: not through
+    // programs the repository's own config names, as nobody asked for this.
+    if super::unasked::names_filters(repo) {
         return;
     }
+    let Some(mut git) = super::unasked::command(repo) else { return };
     {
         let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
         let map = last.get_or_insert_with(HashMap::new);
@@ -114,49 +113,34 @@ fn refresh_stat_cache_later(repo: &Repository, took: std::time::Duration) {
         }
         map.insert(dir.clone(), Instant::now());
     }
+    git.args(["update-index", "-q", "--refresh", "--ignore-submodules"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     std::thread::spawn(move || {
-        let _ = crate::platform::quiet_command("git")
-            .current_dir(&dir)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .args(["-c", "core.fsmonitor=false", "update-index", "-q", "--refresh", "--ignore-submodules"])
-            .status();
+        let _ = git.status();
     });
 }
 
-/// The repository's config sets up filter programs other than Git LFS's.
-fn foreign_filters(repo: &Repository) -> bool {
-    let Ok(cfg) = repo.config() else { return true };
-    let Ok(mut entries) = cfg.entries(Some(r"^filter\..*\.(clean|process)$")) else { return true };
-    let mut foreign = false;
-    while let Some(Ok(e)) = entries.next() {
-        let v = e.value().unwrap_or("");
-        if !v.trim_start().starts_with("git-lfs ") {
-            foreign = true;
-        }
-    }
-    foreign
-}
-
 pub fn status(repo_path: &str) -> Result<WorkingStatus> {
-    let mut repo = open(repo_path)?;
-    if super::lfs::refresh_if_needed(&repo) {
-        // git rewrote the index; don't use libgit2's cached copy.
-        repo = open(repo_path)?;
-    }
+    let repo = open(repo_path)?;
     let started = std::time::Instant::now();
     let statuses = statuses_with_renames(&repo)?;
     refresh_stat_cache_later(&repo, started.elapsed());
+    if super::lfs::recheck(&repo, &statuses) {
+        // git rewrote the index; don't use libgit2's cached copy.
+        let repo = open(repo_path)?;
+        let statuses = statuses_with_renames(&repo)?;
+        return describe(&repo, &statuses);
+    }
+    describe(&repo, &statuses)
+}
 
+fn describe(repo: &Repository, statuses: &git2::Statuses) -> Result<WorkingStatus> {
     let mut staged = Vec::new();
     let mut unstaged = Vec::new();
     let mut conflicted = Vec::new();
 
     for e in statuses.iter() {
         let s = e.status();
-        let path = e.path().unwrap_or("").to_string();
+        let path = String::from_utf8_lossy(e.path_bytes()).into_owned();
         if s.contains(Status::CONFLICTED) {
             conflicted.push(FileEntry { path, old_path: None, status: "conflicted" });
             continue;
@@ -214,7 +198,7 @@ pub fn status(repo_path: &str) -> Result<WorkingStatus> {
     unstaged.sort_by(|a, b| a.path.cmp(&b.path));
     conflicted.sort_by(|a, b| a.path.cmp(&b.path));
 
-    let (upstream, ahead, behind) = upstream_info(&repo);
+    let (upstream, ahead, behind) = upstream_info(repo);
     let head = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
     // A squash merge leaves no merge state, only its message: it's under way
     // while there's something staged (or conflicted) to commit.
@@ -225,18 +209,18 @@ pub fn status(repo_path: &str) -> Result<WorkingStatus> {
         .map(|m| m.lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>().join("\n").trim().to_string());
 
     Ok(WorkingStatus {
-        edits: edits(&repo, unstaged.iter().chain(conflicted.iter())),
+        edits: edits(repo, unstaged.iter().chain(conflicted.iter())),
         staged,
         unstaged,
         conflicted,
-        state: if super::rebase::paused(&repo).is_some() {
+        state: if super::rebase::paused(repo).is_some() {
             "rebase"
         } else if squashing {
             "squash"
         } else {
             state_name(repo.state())
         },
-        branch: head_branch(&repo),
+        branch: head_branch(repo),
         head: head.as_ref().map(|c| c.id().to_string()),
         head_summary: head.as_ref().map(super::summary),
         detached: repo.head_detached().unwrap_or(false),
@@ -244,8 +228,8 @@ pub fn status(repo_path: &str) -> Result<WorkingStatus> {
         ahead,
         behind,
         merge_message,
-        paused_rebase: super::rebase::paused_info(&repo),
-        bisect: super::bisect::state_of(&repo).ok().flatten(),
+        paused_rebase: super::rebase::paused_info(repo),
+        bisect: super::bisect::state_of(repo).ok().flatten(),
     })
 }
 

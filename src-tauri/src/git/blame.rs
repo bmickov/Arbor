@@ -85,14 +85,9 @@ pub fn blame(repo_path: &str, path: &str, rev: Option<&str>) -> Result<Blame> {
 
 /// Blame through the `git` program: None if it isn't there or fails.
 fn blame_with_git(repo: &git2::Repository, head: git2::Oid, path: &str) -> Option<Vec<BlameHunk>> {
-    let dir = repo.workdir().unwrap_or(repo.path());
-    let out = crate::platform::quiet_command("git")
-        .current_dir(dir)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(std::process::Stdio::null())
-        // The plain file, as libgit2 would blame it: no textconv programs, and
-        // nothing the repository's config would start (core.fsmonitor).
-        .args(["-c", "core.fsmonitor=false", "blame", "--porcelain", "--no-textconv", "-M", &head.to_string(), "--", path])
+    let out = super::unasked::command(repo)?
+        // The plain file, as libgit2 would blame it: no textconv programs.
+        .args(["blame", "--porcelain", "--no-textconv", "-M", &head.to_string(), "--", path])
         .output()
         .ok()?;
     if !out.status.success() {

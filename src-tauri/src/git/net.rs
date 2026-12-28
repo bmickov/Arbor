@@ -129,6 +129,7 @@ mod imp {
 
 #[cfg(unix)]
 mod imp {
+    use super::super::unasked;
     use super::*;
     use crate::ask;
     use std::io::Read;
@@ -139,8 +140,7 @@ mod imp {
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
-    /// git is here and works. On a Mac without the developer tools,
-    /// /usr/bin/git is a stand-in that opens an installer: don't run it.
+    /// git is here and works.
     pub fn installed() -> bool {
         static GIT: OnceLock<bool> = OnceLock::new();
         *GIT.get_or_init(|| {
@@ -149,13 +149,7 @@ mod imp {
                 return false;
             }
             let runs = |cmd: &mut Command| cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
-            if cfg!(target_os = "macos") && !runs(crate::platform::quiet_command("xcode-select").arg("-p")) {
-                let elsewhere = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d != Path::new("/usr/bin") && d.join("git").is_file()));
-                if !elsewhere {
-                    return false;
-                }
-            }
-            runs(crate::platform::quiet_command("git").arg("--version"))
+            !crate::platform::git_stand_in() && runs(crate::platform::quiet_command("git").arg("--version"))
         })
     }
 
@@ -164,31 +158,7 @@ mod imp {
     /// repository's own config names programs to run: opening a folder
     /// someone handed you must not be enough to run what's in it.
     pub fn usable(repo: &Repository, quiet: bool) -> bool {
-        installed() && !(quiet && names_programs(repo))
-    }
-
-    /// The repository's own config (not yours) sets up programs git would run.
-    fn names_programs(repo: &Repository) -> bool {
-        let Ok(cfg) = repo.config() else { return true };
-        let Ok(mut entries) = cfg.entries(None) else { return true };
-        while let Some(e) = entries.next() {
-            let Ok(e) = e else { return true };
-            if !matches!(e.level(), git2::ConfigLevel::Local | git2::ConfigLevel::Worktree) {
-                continue;
-            }
-            let k = e.name().unwrap_or("").to_ascii_lowercase();
-            let of_remote = k.starts_with("remote.") && [".uploadpack", ".receivepack", ".vcs", ".proxy"].iter().any(|s| k.ends_with(s));
-            if matches!(k.as_str(), "core.sshcommand" | "core.askpass" | "core.gitproxy")
-                || of_remote
-                || (k.starts_with("credential.") && k.ends_with("helper"))
-                || k.starts_with("protocol.")
-                || (k.starts_with("url.") && k.contains("ext::"))
-                || (k.ends_with(".url") && e.value().unwrap_or("").contains("::"))
-            {
-                return true;
-            }
-        }
-        false
+        installed() && !(quiet && unasked::names_transport(repo))
     }
 
     /// Commands at work: which repository, their process group, and whether
@@ -343,7 +313,7 @@ mod imp {
         if quiet {
             // Nothing extra for work nobody asked for: no hooks, helpers
             // with windows of their own, submodules or tidying up.
-            c.args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "credential.interactive=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"]);
+            c.args(unasked::QUIET).args(["-c", "credential.interactive=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"]);
         }
         c.args(["fetch", "--progress"]);
         if quiet {

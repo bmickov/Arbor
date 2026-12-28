@@ -32,6 +32,7 @@ pub mod stash;
 pub mod status;
 pub mod tools;
 pub mod tree;
+pub mod unasked;
 pub mod undo;
 pub mod worktree;
 

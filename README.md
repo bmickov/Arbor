@@ -807,21 +807,25 @@ where it writes:
 
 - **Nothing runs just because you opened or browsed a repository.** Arbor
   works through libgit2, which doesn't run filters or hooks. Where it hands
-  work to the `git` program on its own (a background index refresh, blame),
-  it turns off `core.fsmonitor` and textconv, and skips repositories whose
-  config sets up filter programs other than Git LFS's. The automatic fetch
-  doesn't use the `git` program in a repository whose own config names
-  programs for it to run. Hooks run when git would run them: when you commit,
-  push, switch branches or merge.
+  work to the `git` program on its own (a background index refresh, blame,
+  what's in Git LFS), the repository's hooks, `core.fsmonitor` and textconv
+  are off, and files don't go through filter programs that the repository's
+  own config names, other than Git LFS's. The automatic fetch doesn't use the
+  `git` program in a repository whose own config names programs for talking
+  to its remotes. Hooks run when git would run them: when you commit, push,
+  switch branches or merge.
 - **Signatures are checked with your own GPG or SSH program**, from your
   global git settings. A repository that names a different one in its own
-  config isn't checked automatically (`git verify-commit` still works).
+  config isn't checked automatically (`git verify-commit` still works), and
+  its program only runs when you sign a commit.
 - **Files are only written or deleted inside the working tree.** Paths
   that would leave it (`..`, absolute paths, `.git`, a symlinked folder) are
-  refused, including ones read from Arbor's undo journal.
+  refused, including ones read from Arbor's undo journal. Where a link has
+  taken a file's place, putting the file back replaces the link, and never
+  writes to what it points to.
 - **Open doesn't run programs.** Opening a script, executable or shortcut
-  from a repository shows its folder instead, and only web and mail links
-  are opened, never other link types.
+  from a repository (or a link to one) shows its folder instead, and only web
+  and mail links are opened, never other link types.
 - **The window shows only Arbor's own pages**, under a strict Content
   Security Policy: text from repositories is always shown as text.
 - **Updates are checked before they're installed**: downloads come only

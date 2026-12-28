@@ -39,11 +39,12 @@ fn get(cfg: &git2::Config, key: &str) -> Option<String> {
     cfg.get_string(key).ok().filter(|s| !s.trim().is_empty())
 }
 
-/// `~/` at the start of a config path means the home folder, as in git.
-fn expand(path: &str) -> PathBuf {
+/// A path in the config as git reads it: `~/` at the start means the home
+/// folder, and a relative one starts at the top of the working tree.
+fn expand(repo: &Repository, path: &str) -> PathBuf {
     match path.strip_prefix("~/") {
         Some(rest) => dirs::home_dir().map(|h| h.join(rest)).unwrap_or_else(|| PathBuf::from(path)),
-        None => PathBuf::from(path),
+        None => repo.workdir().unwrap_or(repo.path()).join(path),
     }
 }
 
@@ -72,12 +73,20 @@ pub struct SigningSettings {
     pub allowed_signers: String,
 }
 
-fn runs(program: &str, arg: &str) -> bool {
-    quiet_command(program).arg(arg).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok()
+/// The program for a format is there. This is looked at whenever a repository
+/// is opened, so only the one from your own settings is started to find out:
+/// the repository's config can't name one to run just by being looked at.
+fn available(cfg: &git2::Config, own: &git2::Config, f: Format, arg: &str) -> bool {
+    let p = program(cfg, f);
+    if p != program(own, f) {
+        return crate::platform::find_program(&p).is_some();
+    }
+    quiet_command(p).arg(arg).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok()
 }
 
 pub fn settings(repo_path: &str) -> Result<SigningSettings> {
     let repo = open(repo_path)?;
+    let own = git2::Config::open_default().and_then(|mut c| c.snapshot())?;
     let cfg = repo.config()?.snapshot()?;
     let enabled = cfg.get_bool("commit.gpgsign").unwrap_or(false);
     let local = repo.config()?.open_level(git2::ConfigLevel::Local).ok();
@@ -92,8 +101,8 @@ pub fn settings(repo_path: &str) -> Result<SigningSettings> {
         format: format.name().into(),
         key: get(&cfg, "user.signingkey").unwrap_or_default(),
         scope: scope.into(),
-        gpg_available: runs(&program(&cfg, Format::Gpg), "--version"),
-        ssh_available: runs(&program(&cfg, Format::Ssh), "-?") ,
+        gpg_available: available(&cfg, &own, Format::Gpg, "--version"),
+        ssh_available: available(&cfg, &own, Format::Ssh, "-?"),
         allowed_signers: get(&cfg, "gpg.ssh.allowedSignersFile").unwrap_or_default(),
     })
 }
@@ -175,7 +184,7 @@ fn sign_buffer(repo: &Repository, data: &str, committer: &Signature) -> Result<S
                     cmd.arg(f).arg("-U");
                 }
                 None => {
-                    cmd.arg(expand(&key));
+                    cmd.arg(expand(repo, &key));
                 }
             }
             let buf = dir.path().join("commit");
@@ -357,7 +366,7 @@ pub fn verify_with(repo_path: &str, id: &str, own: &git2::Config) -> Result<Opti
             Verification { format: format.name().into(), status: state.into(), signer, key, detail }
         }
         Format::Ssh => {
-            let allowed = get(&cfg, "gpg.ssh.allowedSignersFile").map(|p| expand(&p)).filter(|p| p.exists());
+            let allowed = get(&cfg, "gpg.ssh.allowedSignersFile").map(|p| expand(&repo, &p)).filter(|p| p.exists());
             // Who signed it, according to the allowed-signers file.
             let principal = allowed.as_ref().and_then(|a| {
                 quiet_command(&prog)

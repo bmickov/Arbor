@@ -44,24 +44,56 @@ pub fn used(repo: &Repository) -> bool {
 
 pub fn installed() -> bool {
     static INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *INSTALLED.get_or_init(|| quiet_command("git").args(["lfs", "version"]).stdin(Stdio::null()).output().map(|o| o.status.success()).unwrap_or(false))
+    *INSTALLED.get_or_init(|| {
+        // Not from the folder Arbor was started in: without git-lfs, an
+        // alias in that repository's config would answer for it.
+        !crate::platform::git_stand_in()
+            && quiet_command("git").current_dir(std::env::temp_dir()).args(["lfs", "version"]).stdin(Stdio::null()).output().is_ok_and(|o| o.status.success())
+    })
+}
+
+/// Something to read about LFS files, for showing: the repository's own
+/// programs aren't started, and its hooks folder isn't written to (listing
+/// what's tracked would otherwise install Git LFS's hooks).
+fn read(repo: &Repository, args: &[&str]) -> String {
+    let out = super::unasked::command(repo).and_then(|mut c| c.env("GIT_LFS_TRACK_NO_INSTALL_HOOKS", "1").args(args).output().ok());
+    out.filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
 }
 
 /// libgit2 compares LFS files byte for byte with their pointers, so when
 /// git's cached file times are stale a downloaded LFS file looks modified.
-/// `git update-index --refresh` re-checks those through the LFS filter.
-pub fn refresh_if_needed(repo: &Repository) -> bool {
-    if !used(repo) || !installed() {
+/// `git update-index --refresh` re-checks those through the LFS filter. True
+/// when it did, and `found` may be out of date. Files that really changed
+/// stay in the list: they're read once, not on every refresh.
+pub fn recheck(repo: &Repository, found: &git2::Statuses) -> bool {
+    use std::hash::{Hash, Hasher};
+    static SEEN: std::sync::Mutex<Option<std::collections::HashMap<std::path::PathBuf, u64>>> = std::sync::Mutex::new(None);
+    let Some(root) = repo.workdir() else { return false };
+    let modified: Vec<String> = found.iter().filter(|e| e.status().is_wt_modified()).filter_map(|e| e.path().ok().map(str::to_string)).collect();
+    if modified.is_empty() || !used(repo) {
         return false;
     }
-    let mut o = git2::StatusOptions::new();
-    o.include_untracked(false).exclude_submodules(true);
-    let Ok(st) = repo.statuses(Some(&mut o)) else { return false };
-    let suspect = st.iter().any(|e| e.status().is_wt_modified() && e.path().map(|p| is_lfs(repo, p)).unwrap_or(false));
-    if suspect {
-        let _ = git(repo).args(["update-index", "-q", "--refresh"]).output();
+    let suspects: Vec<&String> = modified.iter().filter(|p| is_lfs(repo, p)).collect();
+    if suspects.is_empty() || !installed() || super::unasked::names_filters(repo) {
+        return false;
     }
-    suspect
+    let state = || {
+        let mut h = std::hash::DefaultHasher::new();
+        for f in suspects.iter().map(|p| root.join(p)).chain([repo.path().join("index")]) {
+            f.symlink_metadata().ok().map(|m| (m.len(), m.modified().ok())).hash(&mut h);
+        }
+        (&suspects, h.finish()).hash(&mut h);
+        h.finish()
+    };
+    let seen = || SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if seen().as_ref().and_then(|s| s.get(root)) == Some(&state()) {
+        return false;
+    }
+    let Some(mut git) = super::unasked::command(repo) else { return false };
+    let _ = git.args(["update-index", "-q", "--refresh"]).output();
+    let now = state();
+    seen().get_or_insert_with(Default::default).insert(root.to_path_buf(), now);
+    true
 }
 
 /// The path is stored with LFS.
@@ -89,7 +121,7 @@ pub fn info(repo_path: &str) -> Result<LfsInfo> {
     let (mut files, mut missing) = (0, 0);
     if used && installed {
         // "Listing tracked patterns\n    *.psd (.gitattributes)\n"
-        for l in run(&repo, &["lfs", "track"]).unwrap_or_default().lines() {
+        for l in read(&repo, &["lfs", "track"]).lines() {
             let l = l.trim();
             if let Some(p) = l.strip_suffix(')').and_then(|l| l.rsplit_once(" (")).map(|(p, _)| p.trim()) {
                 if !p.is_empty() && !l.starts_with("Listing") {
@@ -98,7 +130,7 @@ pub fn info(repo_path: &str) -> Result<LfsInfo> {
             }
         }
         // "abc123 * file" (downloaded) or "abc123 - file" (pointer only).
-        for l in run(&repo, &["lfs", "ls-files"]).unwrap_or_default().lines() {
+        for l in read(&repo, &["lfs", "ls-files"]).lines() {
             files += 1;
             if l.split_whitespace().nth(1) == Some("-") {
                 missing += 1;
@@ -206,7 +238,7 @@ pub fn lock(repo_path: &str, path: &str, unlock: bool, force: bool) -> Result<()
     if unlock && force {
         args.push("--force");
     }
-    args.push(path);
+    args.extend(["--", path]);
     run(&repo, &args)?;
     Ok(())
 }

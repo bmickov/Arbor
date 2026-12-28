@@ -152,6 +152,19 @@ pub fn detach(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+/// On a Mac without the developer tools, /usr/bin/git is a stand-in that
+/// opens an installer: nothing to run without being asked.
+pub fn git_stand_in() -> bool {
+    static STAND_IN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cfg!(target_os = "macos")
+        && *STAND_IN.get_or_init(|| {
+            let none = std::process::Stdio::null;
+            let tools = quiet_command("xcode-select").arg("-p").stdin(none()).stdout(none()).stderr(none()).status().is_ok_and(|s| s.success());
+            let elsewhere = || std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d != Path::new("/usr/bin") && d.join("git").is_file()));
+            !tools && !elsewhere()
+        })
+}
+
 /// The PATH of the person's terminal, for hooks. A program started from the
 /// desktop doesn't have what the shell's own files add (nvm, pyenv,
 /// Homebrew, ~/.cargo/bin…), so a hook that works in a terminal would fail
@@ -285,12 +298,17 @@ pub fn open_path(path: &str) -> Result<(), String> {
         }
         return open_detached(Path::new(path)).map_err(|e| format!("Couldn't open {path}: {e}"));
     }
-    let p = native_path(path);
-    let target = match p.parent() {
-        Some(dir) if runs_when_opened(&p) => dir.to_path_buf(),
+    open_detached(&openable(native_path(path))).map_err(|e| format!("Couldn't open {path}: {e}"))
+}
+
+/// The file or folder itself, or the folder a program is in. Links are
+/// followed to tell: "report.pdf" can lead to a program.
+fn openable(p: PathBuf) -> PathBuf {
+    let runs = runs_when_opened(&p) || p.canonicalize().is_ok_and(|real| runs_when_opened(&real));
+    match p.parent() {
+        Some(dir) if runs => dir.to_path_buf(),
         _ => p,
-    };
-    open_detached(&target).map_err(|e| format!("Couldn't open {path}: {e}"))
+    }
 }
 
 /// Hand a file, folder or link to the desktop, with the session's
@@ -321,10 +339,11 @@ fn runs_when_opened(p: &Path) -> bool {
         // Windows
         "exe", "com", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "msi", "msp", "msc", "scr", "pif",
         "lnk", "url", "hta", "cpl", "reg", "inf", "scf", "chm", "application", "appref-ms", "jar", "library-ms", "settingcontent-ms",
+        "ws", "wsc", "sct", "msix", "msixbundle", "appx", "appxbundle", "appinstaller", "gadget", "diagcab", "xbap", "jnlp", "website", "search-ms", "searchconnector-ms",
         // macOS
-        "app", "command", "tool", "terminal", "workflow", "scpt", "applescript", "pkg", "mpkg", "webloc", "inetloc", "fileloc",
+        "app", "command", "tool", "terminal", "workflow", "action", "scpt", "scptd", "applescript", "pkg", "mpkg", "webloc", "inetloc", "fileloc", "mobileconfig", "prefpane",
         // Linux and the BSDs
-        "desktop", "appimage", "run", "sh", "bash", "zsh", "ksh", "csh", "fish", "py", "pl", "rb",
+        "desktop", "appimage", "run", "sh", "bash", "zsh", "ksh", "csh", "fish", "py", "pyw", "pyz", "pl", "rb", "ahk",
     ];
     let ext = p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     if RUNNABLE.contains(&ext.as_str()) {
@@ -367,7 +386,8 @@ fn terminal_candidates(dir: &Path) -> Vec<Command> {
 fn terminal_candidates(dir: &Path) -> Vec<Command> {
     // Windows Terminal if installed, otherwise PowerShell or cmd in a new console.
     let mut wt = Command::new("wt.exe");
-    wt.arg("-d").arg(dir);
+    // It takes a ";" to begin another command, in quotes or not.
+    wt.arg("-d").arg(dir.to_string_lossy().replace(';', "\\;"));
     let mut ps = Command::new("cmd");
     ps.args(["/C", "start", "", "powershell", "-NoExit"]).current_dir(dir);
     let mut cmd = Command::new("cmd");
@@ -577,6 +597,17 @@ mod tests {
         assert!(runs_when_opened(Path::new("x/Arbor.desktop")));
         assert!(!runs_when_opened(Path::new("README.md")));
         assert!(!runs_when_opened(Path::new("/nonexistent/folder")));
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let at = |name: &str| dir.path().join(name);
+            std::fs::create_dir(at("Tool.app")).unwrap();
+            std::fs::write(at("notes.txt"), "x").unwrap();
+            std::os::unix::fs::symlink("Tool.app", at("report.pdf")).unwrap();
+            std::os::unix::fs::symlink("notes.txt", at("link")).unwrap();
+            assert_eq!(openable(at("report.pdf")), dir.path());
+            assert_eq!(openable(at("link")), at("link"));
+        }
         assert!(open_path("file:///etc/passwd").is_err());
         assert!(open_path("ms-msdt:/id x").is_err());
         assert!(open_path("javascript:alert(1)").is_err());
