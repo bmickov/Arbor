@@ -31,6 +31,9 @@ source-code: https://github.com/bmickov/Arbor
 issues: https://github.com/bmickov/Arbor/issues
 grade: stable
 confinement: classic
+# The default (xz) is a third smaller, but everything a start reads has to be
+# unpacked first: 6.5 seconds to the window after a boot, against 1.
+compression: lzo
 
 architectures:
   - build-on: [amd64]
@@ -80,7 +83,8 @@ parts:
       - libgtk-3-common
       # Typing with IBus (Chinese, Japanese, Korean…).
       - ibus-gtk3
-      # OpenGL and EGL for GTK and WebKitGTK, with drivers matching them.
+      # OpenGL and EGL, which WebKitGTK won't start without. Nothing is drawn
+      # with them (see arbor-launch).
       - libegl1
       - libegl-mesa0
       - libgl1
@@ -108,3 +112,13 @@ parts:
       case "$version" in *-*) craftctl set grade=devel ;; esac
     parse-info:
       - usr/share/metainfo/app.arbor.git.metainfo.xml
+    # Never read: GTK takes translations from the computer's /usr/share, and
+    # icons from the computer's theme, or Adwaita.
+    prime:
+      - -usr/share/locale
+      - -usr/share/man
+      - -usr/share/icons/Humanity
+      - -usr/share/icons/Humanity-Dark
+      - -usr/share/icons/ubuntu-mono-dark
+      - -usr/share/icons/ubuntu-mono-light
+      - -usr/share/icons/LoginIcons

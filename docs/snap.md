@@ -80,9 +80,14 @@ distribution:
   records what it changed, and Arbor gives every program it starts (git,
   editors, terminals, merge tools) the session's environment back.
 
-Drawing uses the snap's Mesa drivers. On a GPU those drivers don't know
-(very new hardware, or NVIDIA's driver), Mesa falls back to drawing with the
-processor, which is slower.
+Arbor draws with the processor in the snap. The Mesa drivers of Ubuntu 22.04
+are from 2023: on some graphics cards they lost pieces of the window, and
+without a driver for the card (NVIDIA's, for one) they emulate it, which is
+slower than drawing without a card at all. To try the graphics card anyway,
+start Arbor with `WEBKIT_DISABLE_COMPOSITING_MODE=0 arbor`.
+
+The snap is packed with lzo rather than snapcraft's default, xz. It's larger
+to download, and starts several times faster after a boot.
 
 ## What's different in the snap
 

@@ -46,8 +46,20 @@ use GTK_PATH "$lib/gtk-3.0"
 use GTK_IM_MODULE_FILE "$lib/gtk-3.0/3.0.0/immodules.cache"
 use XDG_DATA_DIRS "$SNAP/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 
-# Mesa: the snap's drivers, which match its libraries. (The computer's may
-# be newer, or NVIDIA's; then drawing falls back to the processor.)
+# Drawing: with the processor, into plain memory. WebKitGTK would draw on the
+# graphics card, through the snap's Mesa from 2023: on some cards it lost
+# pieces of the window (black blocks where there's only background), and where
+# it has no driver, NVIDIA's included, it emulated a card, several times slower
+# than drawing without one. A value you've set yourself stays: 0 draws on the
+# card.
+[ -n "${WEBKIT_DISABLE_COMPOSITING_MODE:-}" ] || use WEBKIT_DISABLE_COMPOSITING_MODE 1
+if [ "$WEBKIT_DISABLE_COMPOSITING_MODE" != 0 ]; then
+  # WebKitGTK asks for OpenGL all the same, without using it. This answers
+  # without opening the card.
+  use WEBKIT_DISABLE_DMABUF_RENDERER 1
+  use LIBGL_ALWAYS_SOFTWARE 1
+fi
+# The snap's drivers, which match its libraries, never the computer's.
 use LIBGL_DRIVERS_PATH "$lib/dri"
 use __EGL_VENDOR_LIBRARY_DIRS "$SNAP/usr/share/glvnd/egl_vendor.d"
 use __GLX_VENDOR_LIBRARY_NAME mesa
