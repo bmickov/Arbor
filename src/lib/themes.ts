@@ -1,7 +1,7 @@
 // Colour themes. Each theme is a set of CSS custom properties applied to the
 // document root; "system" follows the desktop's light/dark preference.
 
-export type ThemeId = "system" | "light" | "dark" | "ubuntu-dark";
+export type ThemeId = "system" | "light" | "dark" | "ubuntu-light" | "ubuntu-dark" | "dracula";
 
 export interface Theme {
   id: Exclude<ThemeId, "system">;
@@ -63,6 +63,35 @@ const dark: Theme = {
   },
 };
 
+// Ubuntu's Yaru light style: white content between neutral grey header bars
+// and sidebars, and GNOME's palette. The orange is a step darker than
+// Ubuntu's own, which is too pale for text on white.
+const ubuntuLight: Theme = {
+  id: "ubuntu-light",
+  name: "Ubuntu Light",
+  description: "Matches Ubuntu's Yaru light style, with Ubuntu orange accents.",
+  dark: false,
+  tokens: {
+    bg: "#ebebeb", surface: "#ffffff", "surface-2": "#f6f6f6", "surface-3": "#e4e4e4",
+    line: "#d0d0d0", "line-soft": "#e6e6e6",
+    ink: "#2b2b2b", "ink-2": "#595959", "ink-3": "#858585",
+    accent: "#cc4214", "accent-ink": "#ffffff", "accent-soft": "rgba(233, 84, 32, 0.13)",
+    sel: "rgba(233, 84, 32, 0.15)", "sel-strong": "rgba(233, 84, 32, 0.27)", focus: "#e95420",
+    danger: "#c01c28", "danger-soft": "rgba(192, 28, 40, 0.1)",
+    warn: "#946800", "warn-soft": "rgba(229, 165, 10, 0.18)",
+    "add-bg": "#e3f5ea", "add-bg-strong": "#bfe6cf", "add-ink": "#1a6b41",
+    "del-bg": "#fce8e8", "del-bg-strong": "#f6c9ca", "del-ink": "#a51d2d",
+    "lane-0": "#e95420", "lane-1": "#cd9309", "lane-2": "#c2478c", "lane-3": "#1c71d8",
+    "lane-4": "#8b3a9e", "lane-5": "#26a269", "lane-6": "#2190a4", "lane-7": "#77767b",
+    "av-bg-s": "40%", "av-bg-l": "88%", "av-ink-s": "45%", "av-ink-l": "28%",
+    "btn-bg": "#ffffff", "btn-hover": "#f2f2f2", "input-bg": "#ffffff",
+    "shadow-pop": "0 12px 32px rgba(0, 0, 0, 0.18), 0 2px 6px rgba(0, 0, 0, 0.1)",
+    "backdrop": "rgba(0, 0, 0, 0.32)",
+    "syn-keyword": "#b93a0e", "syn-string": "#26754a", "syn-number": "#813d9c", "syn-comment": "#7d7d7d", "syn-title": "#1a5fb4", "syn-type": "#0f7078",
+    "syn-attr": "#8a5a00", "syn-meta": "#666666", "syn-variable": "#a51d2d", "syn-regexp": "#26754a", "syn-builtin": "#0f7078",
+  },
+};
+
 // Ubuntu's Yaru dark style: GNOME's neutral warm greys (header bars and
 // sidebars a step lighter than content), Ubuntu orange for selection and
 // accents, and the GNOME palette for everything else.
@@ -92,7 +121,36 @@ const ubuntuDark: Theme = {
   },
 };
 
-export const THEMES: Theme[] = [light, dark, ubuntuDark];
+// Dracula (draculatheme.com): its published colours, used for what its
+// specification says they're for. The grey of its comments is lighter here
+// where it's the interface's own small text.
+const dracula: Theme = {
+  id: "dracula",
+  name: "Dracula",
+  description: "Purple, pink and green on dark slate.",
+  dark: true,
+  tokens: {
+    bg: "#21222c", surface: "#282a36", "surface-2": "#2e303e", "surface-3": "#3a3c4e",
+    line: "#191a21", "line-soft": "#343746",
+    ink: "#f8f8f2", "ink-2": "#bfc3da", "ink-3": "#8b95be",
+    accent: "#bd93f9", "accent-ink": "#21222c", "accent-soft": "rgba(189, 147, 249, 0.16)",
+    sel: "rgba(189, 193, 255, 0.19)", "sel-strong": "rgba(189, 193, 255, 0.3)", focus: "#bd93f9",
+    danger: "#ff6e6e", "danger-soft": "rgba(255, 85, 85, 0.15)",
+    warn: "#ffb86c", "warn-soft": "rgba(255, 184, 108, 0.15)",
+    "add-bg": "rgba(80, 250, 123, 0.11)", "add-bg-strong": "rgba(80, 250, 123, 0.25)", "add-ink": "#69ff94",
+    "del-bg": "rgba(255, 85, 85, 0.14)", "del-bg-strong": "rgba(255, 85, 85, 0.32)", "del-ink": "#ff8f8f",
+    "lane-0": "#bd93f9", "lane-1": "#ffb86c", "lane-2": "#ff79c6", "lane-3": "#8be9fd",
+    "lane-4": "#50fa7b", "lane-5": "#f1fa8c", "lane-6": "#ff5555", "lane-7": "#8b95be",
+    "av-bg-s": "28%", "av-bg-l": "32%", "av-ink-s": "65%", "av-ink-l": "86%",
+    "btn-bg": "#343746", "btn-hover": "#3f4254", "input-bg": "#21222c",
+    "shadow-pop": "0 14px 36px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.05)",
+    "backdrop": "rgba(0, 0, 0, 0.5)",
+    "syn-keyword": "#ff79c6", "syn-string": "#f1fa8c", "syn-number": "#bd93f9", "syn-comment": "#7283b8", "syn-title": "#50fa7b", "syn-type": "#8be9fd",
+    "syn-attr": "#50fa7b", "syn-meta": "#ff79c6", "syn-variable": "#ffb86c", "syn-regexp": "#ff6e6e", "syn-builtin": "#8be9fd",
+  },
+};
+
+export const THEMES: Theme[] = [light, dark, ubuntuLight, ubuntuDark, dracula];
 
 const media = typeof window !== "undefined" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
 

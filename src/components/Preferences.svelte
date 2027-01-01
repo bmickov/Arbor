@@ -283,9 +283,9 @@
                 </button>
               {/each}
             </div>
-            {#if s.theme === "ubuntu-dark" && s.uiFont !== "system"}
+            {#if s.theme.startsWith("ubuntu") && s.uiFont !== "system"}
               <p class="tip">
-                Tip: Ubuntu Dark looks most at home with the system font.
+                Tip: {resolveTheme(s.theme).name} looks most at home with the system font.
                 <button class="link" onclick={() => { s.uiFont = "system"; s.codeFont = "system"; save(); }}>Use system fonts</button>
               </p>
             {/if}
@@ -714,7 +714,7 @@
   section:last-child { border-bottom: 0; }
   h4 { margin: 8px 0 10px; font-size: calc(var(--fs) * 13); font-weight: 700; color: var(--ink-2); }
 
-  .themes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  .themes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
   .theme {
     display: flex; flex-direction: column; gap: 4px; padding: 8px; border-radius: 10px; text-align: left;
     border: 1px solid var(--line); background: var(--surface);

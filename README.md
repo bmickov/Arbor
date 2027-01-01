@@ -93,11 +93,11 @@ changed.
 
 ### Make it yours
 
-Light and dark themes (or follow your desktop), an Ubuntu-style dark theme,
-and adjustable fonts and sizes for the interface and for code.
+Light and dark themes (or follow your desktop), Ubuntu's own look in light and
+dark, Dracula, and adjustable fonts and sizes for the interface and for code.
 
 <p align="center">
-  <img src="docs/screenshots/themes.png" width="640" alt="The Appearance preferences with System, Arbor Light, Arbor Dark and Ubuntu Dark themes">
+  <img src="docs/screenshots/themes.png" width="640" alt="The Appearance preferences with the System, Arbor Light, Arbor Dark, Ubuntu Light, Ubuntu Dark and Dracula themes">
 </p>
 
 ## Download
@@ -637,8 +637,9 @@ Open with **Ctrl+,** or the sliders button.
   and how many days without a commit make a branch stale (30 to 365, 90 by
   default); on Linux and the BSDs, add Arbor to the applications menu (on by
   default, for AppImages)
-- **Theme:** System (follows your desktop), Arbor Light, Arbor Dark, or
-  **Ubuntu Dark**, which matches Ubuntu's Yaru dark style with Ubuntu orange accents
+- **Theme:** System (follows your desktop), Arbor Light, Arbor Dark,
+  **Ubuntu Light** and **Ubuntu Dark**, which match Ubuntu's Yaru styles with
+  Ubuntu orange accents, or **Dracula**
 - **Zoom:** 67–200%, as in a browser: everything gets bigger or smaller
   together. Also with Ctrl+= and Ctrl+- (which show the level) and Ctrl+0.
   Tooltips and drop-down lists are Arbor's own, so they follow the theme
