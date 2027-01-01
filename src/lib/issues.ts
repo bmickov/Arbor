@@ -29,10 +29,18 @@ function compile(p: string): RegExp | null {
   return cache.get(p)!;
 }
 
+// Asked for by every commit on screen, and the same for all of them.
+let last: { links: string; remotes: unknown; rules: IssueRule[] } | null = null;
+
 export function rules(): IssueRule[] {
+  const remotes = app.refs?.remotes;
+  const links = JSON.stringify(app.settings.issueLinks);
+  if (last?.links === links && last.remotes === remotes) return last.rules;
   const user = app.settings.issueLinks.filter((r) => r.pattern.trim() && r.url.trim());
   const auto = autoRule();
-  return auto && !user.some((r) => r.pattern === auto.pattern) ? [...user, auto] : user;
+  const rules = auto && !user.some((r) => r.pattern === auto.pattern) ? [...user, auto] : user;
+  last = { links, remotes, rules };
+  return rules;
 }
 
 /** Split text into plain pieces and linked issue keys. */

@@ -5,6 +5,7 @@
   import { markRanges } from "../lib/worddiff";
   import * as act from "../lib/actions";
   import { IMAGE_EXT } from "../lib/format";
+  import { byName } from "../lib/paths";
   import { app } from "../lib/state.svelte";
   import { menu, toasts } from "../lib/ui.svelte";
   import { arrows } from "../lib/rows";
@@ -65,7 +66,7 @@
       dirFor(cut < 0 ? "" : e.path.slice(0, cut)).children.push({ name: e.path.slice(cut + 1), path: e.path, dir: false, children: [], entry: e });
     }
     const sort = (n: Node) => {
-      n.children.sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+      n.children.sort((a, b) => Number(b.dir) - Number(a.dir) || byName(a.name, b.name));
       n.children.forEach((c) => c.dir && sort(c));
     };
     sort(top);

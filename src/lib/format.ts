@@ -14,12 +14,17 @@ export function relTime(sec: number): string {
   return fullDate(sec, false);
 }
 
+// Kept: making one takes far longer than using it, and a list shows a hundred dates.
+const DAY = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" });
+const DAY_YEAR = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
+const TIME = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+
 export function fullDate(sec: number, withTime = true): string {
   const dt = new Date(sec * 1000);
-  const sameYear = dt.getFullYear() === new Date().getFullYear();
-  const date = dt.toLocaleDateString(undefined, { day: "numeric", month: "short", year: sameYear ? undefined : "numeric" });
-  if (!withTime) return date;
-  return `${date}, ${dt.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
+  // (A date no calendar has, from a broken commit, is shown as it is.)
+  if (Number.isNaN(dt.getTime())) return String(sec);
+  const date = (dt.getFullYear() === new Date().getFullYear() ? DAY : DAY_YEAR).format(dt);
+  return withTime ? `${date}, ${TIME.format(dt)}` : date;
 }
 
 /** Lane palette for the commit graph; index wraps. */

@@ -1,6 +1,8 @@
 // Changed files shown as a folder tree. Folders with a single subfolder
 // and nothing else are merged into one row ("src/lib"), like most editors.
 
+import { byName } from "./paths.ts";
+
 export type TreeRow<T> =
   | { kind: "dir"; path: string; name: string; depth: number; count: number; open: boolean }
   | { kind: "file"; item: T; name: string; depth: number };
@@ -27,7 +29,7 @@ export function treeRows<T>(items: T[], pathOf: (t: T) => string, collapsed: Set
   }
   const out: TreeRow<T>[] = [];
   const walk = (d: Dir<T>, depth: number) => {
-    const dirs = [...d.dirs.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+    const dirs = [...d.dirs.values()].sort((a, b) => byName(a.name, b.name));
     for (let sub of dirs) {
       let name = sub.name;
       // Merge chains of lone folders.
@@ -40,7 +42,7 @@ export function treeRows<T>(items: T[], pathOf: (t: T) => string, collapsed: Set
       out.push({ kind: "dir", path: sub.path, name, depth, count: sub.count, open });
       if (open) walk(sub, depth + 1);
     }
-    const files = [...d.files].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+    const files = [...d.files].sort((a, b) => byName(a.name, b.name));
     for (const f of files) out.push({ kind: "file", item: f.item, name: f.name, depth });
   };
   walk(root, 0);

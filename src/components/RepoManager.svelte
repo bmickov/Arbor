@@ -9,6 +9,7 @@
   import * as act from "../lib/actions";
   import { draggable, dropTarget } from "../lib/drag.svelte";
   import { fullDate, relTime } from "../lib/format";
+  import { byName } from "../lib/paths";
   import { library } from "../lib/library.svelte";
   import { app } from "../lib/state.svelte";
   import { dialog, menu, type MenuItem } from "../lib/ui.svelte";
@@ -67,7 +68,7 @@
   }
   function sorted(list: Bookmark[]) {
     return [...list].sort((a, b) =>
-      sort === "recent" ? b.opened - a.opened || a.name.localeCompare(b.name) : a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }),
+      sort === "recent" ? b.opened - a.opened || byName(a.name, b.name) : byName(a.name, b.name),
     );
   }
 

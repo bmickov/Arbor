@@ -13,6 +13,7 @@
   import Select from "./Select.svelte";
   import RebaseEditor from "./RebaseEditor.svelte";
   import MultiCommits from "./MultiCommits.svelte";
+  import { byName } from "../lib/paths";
   import { placeAt, topFor, type Place } from "../lib/place";
   import { SvelteSet } from "svelte/reactivity";
 
@@ -96,6 +97,10 @@
   const first = $derived(Math.max(0, Math.floor(scrollTop / ROW / STEP - 1.5) * STEP));
   const last = $derived(Math.min(rows.length, Math.ceil((scrollTop + viewH) / ROW / STEP + 1.5) * STEP));
   const visible = $derived(rows.slice(first, last));
+  // Each place in the list has one of this many elements, in turn, so a row
+  // that scrolls out of view becomes the one that comes in: writing its text
+  // is several times quicker than making a new one.
+  const slots = $derived((Math.ceil(viewH / ROW / STEP) + 5) * STEP);
   const rewritableIds = $derived(new Set(act.rewritable().map((c) => c.oid)));
   const pushed = $derived(act.pushedSet());
   // Commits the branch and its upstream don't share, marked in the list.
@@ -318,7 +323,7 @@
   const PILL_ORDER = { head: 0, local: 1, remote: 2, tag: 3 } as const;
   function pillsFor(refs: RefLabel[]): { shown: RefLabel[]; rest: RefLabel[] } {
     if (refs.length <= MAX_PILLS) return { shown: refs, rest: [] };
-    const sorted = [...refs].sort((a, b) => PILL_ORDER[a.kind] - PILL_ORDER[b.kind] || a.name.localeCompare(b.name, undefined, { numeric: true }));
+    const sorted = [...refs].sort((a, b) => PILL_ORDER[a.kind] - PILL_ORDER[b.kind] || byName(a.name, b.name));
     return { shown: sorted.slice(0, 1), rest: sorted.slice(1) };
   }
   function restMenu(e: MouseEvent, rest: RefLabel[], oid: string) {
@@ -447,7 +452,7 @@
     <div class="rows" tabindex="0" role="listbox" aria-label="Commits" bind:this={scroller} bind:clientHeight={viewH}
       onscroll={scrolled} onkeydown={key} onmousedown={grabFocus}>
       <div class="spacer" style:height="{rows.length * ROW + (app.logMore ? 56 : 12)}px">
-        {#each visible as row, k (row.oid)}
+        {#each visible as row, k ((first + k) % slots)}
           {@const pills = pillsFor(row.refs)}
           {@const i = first + k}
           {@const canMove = rewritableIds.has(row.oid)}
