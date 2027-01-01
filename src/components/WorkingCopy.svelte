@@ -352,8 +352,10 @@
             {:else}<button class="link" onclick={act.stageAll}>Stage all</button>{/if}
           {/if}
         </header>
-        <FileList files={unstaged} area="unstaged" filtered={!!wanted} selected={app.selectedFile?.area === "unstaged" ? selUnstaged : new Set()}
-          onselect={(p, e, order) => select("unstaged", p, e, order)} onselectall={(order) => selectAll("unstaged", order)} ontoggle={stage} oncontext={(e, p) => fileMenu(e, "unstaged", p)} ondropfiles={unstage} />
+        {#if st}
+          <FileList files={unstaged} area="unstaged" filtered={!!wanted} selected={app.selectedFile?.area === "unstaged" ? selUnstaged : new Set()}
+            onselect={(p, e, order) => select("unstaged", p, e, order)} onselectall={(order) => selectAll("unstaged", order)} ontoggle={stage} oncontext={(e, p) => fileMenu(e, "unstaged", p)} ondropfiles={unstage} />
+        {/if}
       </section>
 
       <section data-area="staged">
@@ -365,8 +367,10 @@
             {:else}<button class="link" onclick={() => app.act("Unstaging", () => api.unstageAll(app.path))}>Unstage all</button>{/if}
           {/if}
         </header>
-        <FileList files={staged} area="staged" filtered={!!wanted} selected={app.selectedFile?.area === "staged" ? selStaged : new Set()}
-          onselect={(p, e, order) => select("staged", p, e, order)} onselectall={(order) => selectAll("staged", order)} ontoggle={unstage} oncontext={(e, p) => fileMenu(e, "staged", p)} ondropfiles={stage} />
+        {#if st}
+          <FileList files={staged} area="staged" filtered={!!wanted} selected={app.selectedFile?.area === "staged" ? selStaged : new Set()}
+            onselect={(p, e, order) => select("staged", p, e, order)} onselectall={(order) => selectAll("staged", order)} ontoggle={unstage} oncontext={(e, p) => fileMenu(e, "staged", p)} ondropfiles={stage} />
+        {/if}
       </section>
     </div>
 
@@ -419,17 +423,27 @@
     {:else}
       {@const dirty = !!(st?.staged.length || st?.unstaged.length)}
       <div class="empty">
+        {#if st}
         <div>
           <span class="glyph"><Icon name={dirty ? "file" : "check"} size={22} /></span>
           <strong>{dirty ? "Select a file" : "Working copy is clean"}</strong>
           {dirty ? "Its changes appear here. Select lines to stage just those." : "Nothing to commit. Changes you make to files appear here."}
         </div>
+        {:else if app.refreshError}
+        <!-- Nothing is known about it: not that it's clean, either. -->
+        <div>
+          <span class="glyph"><Icon name="warning" size={22} /></span>
+          <strong>This repository can't be read</strong>
+          <span class="why">{plainError(app.refreshError)}</span>
+        </div>
+        {/if}
       </div>
     {/if}
   </div>
 </div>
 
 <style>
+  .why { white-space: pre-line; user-select: text; cursor: text; }
   .wc { display: grid; grid-template-columns: var(--left-w) auto minmax(0, 1fr); height: 100%; min-height: 0; }
   .left { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--surface); }
   .composer-box { flex: none; display: flex; flex-direction: column; min-height: 0; }

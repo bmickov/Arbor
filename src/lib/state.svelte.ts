@@ -467,7 +467,7 @@ class App {
   private glancing = false;
   /** The last background refresh error shown, so a lasting problem (a
    *  deleted folder…) is reported once, not every few seconds. */
-  private refreshError = "";
+  refreshError = $state("");
   /** Set when the window regains focus: file contents may differ even if status doesn't. */
   workdirMayHaveChanged = false;
   /** Repositories with something running that you asked for and that may move
@@ -655,6 +655,7 @@ class App {
       library.refreshSummaries();
       return;
     }
+    this.refreshError = "";
     const tab = this.tabs[i];
     this.restore(tab.saved, info ?? { path: tab.path, name: tab.name });
     tab.saved = null;

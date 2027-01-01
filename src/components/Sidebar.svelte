@@ -493,7 +493,7 @@
             </li>
             {/if}
           {:else}
-            <li class="none faint">{filter ? "No matching branches" : archived.length ? "All of them are archived" : "No branches yet — make a first commit"}</li>
+            {#if app.refs}<li class="none faint">{filter ? "No matching branches" : archived.length ? "All of them are archived" : "No branches yet — make a first commit"}</li>{/if}
           {/each}
         </ul>
         {#if picked.size}
@@ -588,7 +588,7 @@
               {/if}
             </li>
           {:else}
-            <li class="none faint">No remotes</li>
+            {#if app.refs}<li class="none faint">No remotes</li>{/if}
           {/each}
         </ul>
       {/if}
