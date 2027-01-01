@@ -554,6 +554,11 @@ Click a group to expand it.
   rebase or stash. The sidebar lists tracked patterns, how many files still
   need downloading, and file locks (lock and unlock from a file's menu).
   "Track *.ext with LFS" on any file. Needs git-lfs installed
+- **Filters and encodings**: files that go through a filter (git-crypt,
+  nbstripout) or have a `working-tree-encoding` are staged and written by
+  git, so they're stored as git would store them
+- **Sparse checkouts and partial clones**: folders left out stay left out, and
+  files that haven't been downloaded yet are when you look at them
 
 </details>
 
@@ -824,7 +829,9 @@ where it writes:
   work to the `git` program on its own (a background index refresh, blame,
   what's in Git LFS), the repository's hooks, `core.fsmonitor` and textconv
   are off, and files don't go through filter programs that the repository's
-  own config names, other than Git LFS's. The automatic fetch doesn't use the
+  own config names, other than Git LFS's and the git-crypt you have installed.
+  (They do when you stage a file or switch branches, as with git.) The
+  automatic fetch doesn't use the
   `git` program in a repository whose own config names programs for talking
   to its remotes. Hooks run when git would run them: when you commit, push,
   switch branches or merge.
@@ -872,7 +879,8 @@ rather than a public issue.
 - Rebasing leaves merge commits out, as `git rebase` does: the commits they
   brought in are put in one line.
 - LFS needs `git` and `git-lfs` installed, since libgit2 can't run the LFS
-  filter itself. Adding or removing submodules is
+  filter itself. Other filters, sparse checkouts and partial clones need `git`
+  too. Adding or removing submodules is
   left to the git CLI (listing, cloning, updating and opening them works).
 - Pull requests are opened on the hosting site's own page; Arbor doesn't list
   or review them inside the app.

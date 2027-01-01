@@ -76,6 +76,10 @@ const MAX_VIEW_BYTES: usize = 64 * 1024 * 1024;
 
 /// One file's content at `rev`, for the file browser.
 pub fn file_content(repo_path: &str, rev: &str, path: &str) -> Result<FileContent> {
+    super::absent::with_downloads(repo_path, &["cat-file", "blob", &format!("{rev}:{path}")], || content(repo_path, rev, path))
+}
+
+fn content(repo_path: &str, rev: &str, path: &str) -> Result<FileContent> {
     let repo = open(repo_path)?;
     let tree = commit_at(&repo, rev)?.tree()?;
     let entry = tree.get_path(std::path::Path::new(path)).map_err(|_| Error::Msg(format!("{path} isn't in {rev}.")))?;

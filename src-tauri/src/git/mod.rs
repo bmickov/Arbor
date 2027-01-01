@@ -5,6 +5,7 @@
 //! stateless means the UI never holds a stale handle and every command is
 //! safe to run on a worker thread.
 
+pub mod absent;
 pub mod bisect;
 pub mod blame;
 pub mod branches;
@@ -12,6 +13,7 @@ pub mod commit;
 pub mod conflict;
 pub mod diff;
 pub mod files;
+pub mod filters;
 pub mod gitflow;
 pub mod hooks;
 pub mod identity;
@@ -100,6 +102,15 @@ pub fn git_message(e: &git2::Error) -> String {
             return format!("This repository belongs to another user, so git doesn't trust what's in it. If you do, run this in a terminal and try again:\n\ngit config --global --add safe.directory '{dir}'");
         }
         _ => {}
+    }
+    if m.to_lowercase().contains("unsupported mandatory extension: 'sdir'") {
+        return "This repository keeps a sparse index, which Arbor can't read. To have git write an ordinary one, run this in a terminal and try again:\n\ngit sparse-checkout reapply --no-sparse-index".into();
+    }
+    if m.to_lowercase().contains("unsupported mandatory extension: 'link'") {
+        return "This repository's index is split over several files, which Arbor can't read. To have git write it as one, run this in a terminal and try again:\n\ngit update-index --no-split-index".into();
+    }
+    if e.class() == git2::ErrorClass::Odb && e.code() == C::NotFound {
+        return format!("Something this needs is missing from the repository. In a partial clone it may only not have been downloaded yet.\n\n{m}");
     }
     // "revspec 'nope' not found" → "Couldn't find 'nope'."
     if let Some(rest) = m.strip_prefix("revspec '") {
@@ -194,14 +205,14 @@ pub fn signature(repo: &Repository) -> Result<Signature<'static>> {
 pub fn is_clean(repo: &Repository) -> Result<bool> {
     let mut opts = git2::StatusOptions::new();
     opts.include_untracked(true).include_ignored(false);
-    Ok(repo.statuses(Some(&mut opts))?.is_empty())
+    Ok(absent::changed(repo, &mut opts)?.is_empty())
 }
 
 /// True when tracked files have no staged or unstaged changes. Untracked files are ignored.
 pub fn tracked_clean(repo: &Repository) -> Result<bool> {
     let mut opts = git2::StatusOptions::new();
     opts.include_untracked(false).include_ignored(false);
-    Ok(repo.statuses(Some(&mut opts))?.is_empty())
+    Ok(absent::changed(repo, &mut opts)?.is_empty())
 }
 
 pub fn require_tracked_clean(repo: &Repository, what: &str) -> Result<()> {
@@ -244,7 +255,12 @@ pub fn first_line(msg: &str) -> String {
 /// tree. What was under way (a merge, a squash) ends with it, as in git.
 pub fn hard_reset_to(repo: &Repository, target: Oid) -> Result<()> {
     let obj = repo.find_object(target, None)?;
-    repo.reset(&obj, git2::ResetType::Hard, Some(&mut forced(repo)))?;
+    if absent::reset(repo, target)? {
+        repo.reset(&obj, git2::ResetType::Soft, None)?;
+        repo.cleanup_state()?;
+    } else {
+        repo.reset(&obj, git2::ResetType::Hard, Some(&mut forced(repo)))?;
+    }
     let _ = std::fs::remove_file(repo.path().join("SQUASH_MSG"));
     Ok(())
 }
@@ -314,6 +330,9 @@ pub fn index_entry(path: &std::path::Path, e: &git2::TreeEntry) -> git2::IndexEn
 /// changes alone. Refuses, changing nothing, when some are in the way, and
 /// says which files: "2 conflicts prevent checkout" doesn't help anyone.
 pub fn checkout_safe(repo: &Repository, commit: &git2::Commit) -> Result<()> {
+    if let Some(done) = absent::checkout(repo, commit) {
+        return done;
+    }
     let mut blocked: Vec<String> = vec![];
     let result = {
         let mut co = git2::build::CheckoutBuilder::new();

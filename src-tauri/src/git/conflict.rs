@@ -208,6 +208,9 @@ pub fn resolve_with_content(repo_path: &str, path: &str, content: &str) -> Resul
     if super::lfs::is_lfs(&repo, path) && super::lfs::used(&repo) {
         return super::lfs::add(&repo, &[path.to_string()]);
     }
+    if super::filters::Filters::of(&repo).is_some_and(|f| f.why(path).is_some()) {
+        return super::filters::add(&repo, &[path.to_string()]);
+    }
     let mut index = repo.index()?;
     index.add_path(Path::new(path))?;
     index.write()?;

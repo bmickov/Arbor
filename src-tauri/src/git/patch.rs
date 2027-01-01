@@ -37,12 +37,15 @@ pub fn stage_files(repo_path: &str, paths: &[String]) -> Result<()> {
     let repo = open(repo_path)?;
     let before = undo::index_tree(&repo);
     let root = repo.workdir().unwrap().to_path_buf();
-    // LFS files go through `git add`, which stores them as LFS pointers.
+    // LFS files go through `git add`, which stores them as LFS pointers, and
+    // so do those with another filter.
     let lfs = super::lfs::lfs_paths(&repo, paths);
-    let lfs_set: HashSet<&String> = lfs.iter().collect();
+    let filters = super::filters::Filters::of(&repo);
+    let filtered: Vec<String> = paths.iter().filter(|p| filters.as_ref().is_some_and(|f| f.why(p).is_some())).cloned().collect();
+    let by_git: HashSet<&String> = lfs.iter().chain(&filtered).collect();
     let mut index = repo.index()?;
     for p in paths {
-        if lfs_set.contains(p) && root.join(p).exists() {
+        if by_git.contains(p) && root.join(p).exists() {
             continue;
         }
         let full = root.join(p);
@@ -55,8 +58,9 @@ pub fn stage_files(repo_path: &str, paths: &[String]) -> Result<()> {
         }
     }
     index.write()?;
-    let lfs: Vec<String> = lfs.into_iter().filter(|p| root.join(p).exists()).collect();
-    super::lfs::add(&repo, &lfs)?;
+    let there = |l: Vec<String>| l.into_iter().filter(|p| root.join(p).exists()).collect::<Vec<_>>();
+    super::lfs::add(&repo, &there(lfs))?;
+    super::filters::add(&repo, &there(filtered))?;
     undo::record_index(&repo, label_for(paths, "Stage"), before);
     Ok(())
 }
@@ -101,18 +105,14 @@ pub fn unstage_files(repo_path: &str, paths: &[String]) -> Result<()> {
 pub fn stage_all(repo_path: &str) -> Result<()> {
     let repo = open(repo_path)?;
     let before = undo::index_tree(&repo);
-    if super::lfs::used(&repo) {
-        // Let git (and its LFS filter) do it.
-        super::lfs::add(&repo, &[".".to_string()])?;
-        let mut o = git2::StatusOptions::new();
-        o.include_untracked(false);
-        let deleted: Vec<String> = repo.statuses(Some(&mut o))?.iter().filter(|e| e.status().is_wt_deleted()).filter_map(|e| e.path().ok().map(str::to_string)).collect();
-        if !deleted.is_empty() {
-            let mut index = repo.index()?;
-            for d in deleted {
-                index.remove_path(std::path::Path::new(&d))?;
-            }
-            index.write()?;
+    let (lfs, all) = (super::lfs::used(&repo), [".".to_string()]);
+    if lfs || super::filters::used(&repo) || super::absent::sparse(&repo) {
+        // Let git do it, with its filters (LFS or others), and without the
+        // files a sparse checkout leaves out.
+        if lfs {
+            super::lfs::add(&repo, &all)?;
+        } else {
+            super::filters::add(&repo, &all)?;
         }
     } else {
         let mut index = repo.index()?;
@@ -252,7 +252,7 @@ fn holds_more(root: &std::path::Path, dir: &str, paths: &[String]) -> bool {
 pub fn discard_files(repo_path: &str, paths: &[String]) -> Result<()> {
     let repo = open(repo_path)?;
     let root = repo.workdir().unwrap().to_path_buf();
-    let index = repo.index()?;
+    let mut index = repo.index()?;
     for p in paths {
         let folder = super::in_workdir(&root, p)?.symlink_metadata().is_ok_and(|m| m.is_dir());
         match index.get_path(std::path::Path::new(p), 0) {
@@ -272,14 +272,19 @@ pub fn discard_files(repo_path: &str, paths: &[String]) -> Result<()> {
     }
     let saved = undo::save_files(&repo, paths)?;
     // New files first: they can be in the way of the others.
+    let mut announced = false;
     for p in paths {
-        if index.get_path(std::path::Path::new(p), 0).is_none() {
+        if super::absent::staged(&index, p).is_none() {
+            announced |= index.remove(std::path::Path::new(p), 0).is_ok();
             let full = super::in_workdir(&root, p)?;
             if full.symlink_metadata().is_ok() {
                 std::fs::remove_file(&full)?;
             }
             remove_empty_parents(&root, &full);
         }
+    }
+    if announced {
+        index.write()?;
     }
     let tracked: Vec<_> = paths.iter().filter_map(|p| Some((p, index.get_path(std::path::Path::new(p), 0)?))).collect();
     restore_from_index(&repo, &root, &tracked)?;
@@ -481,6 +486,10 @@ pub fn stage_lines(repo_path: &str, path: &str, sel: &[Selection], s: DiffSettin
     let (fd, map) = picked(path, "unstaged", sel, s, expect, |s| diff::raw_unstaged(&repo, path, s))?;
     if selects_everything(&fd, &map) {
         return stage_files(repo_path, &[path.to_string()]);
+    }
+    // The lines are those on disk, and what's stored would be made from them.
+    if let Some(why) = super::filters::Filters::of(&repo).and_then(|f| f.why(path)) {
+        return err(format!("{path} {why}, so it can only be staged as a whole."));
     }
     let Some(body) = build_hunks(&fd.hunks, &map, Direction::Forward) else { return Ok(()) };
     let untracked = fd.status == "untracked" || fd.status == "added";

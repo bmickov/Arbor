@@ -642,6 +642,10 @@ fn info_of(c: &git2::Commit, files: Vec<super::diff::FileDiff>) -> CommitInfo {
 }
 
 pub fn commit_info(repo_path: &str, id: &str) -> Result<CommitInfo> {
+    super::absent::with_downloads(repo_path, &super::absent::commit(id), || info(repo_path, id))
+}
+
+fn info(repo_path: &str, id: &str) -> Result<CommitInfo> {
     let repo = super::open_for_reading(repo_path)?;
     let c = repo.find_commit(oid(id)?)?;
     let files = super::diff::Changes::of_commit(&repo, &c, Default::default(), &[])?.files()?;
@@ -672,6 +676,10 @@ pub struct CommitView {
 }
 
 pub fn commit_view(repo_path: &str, id: &str, want: Option<&str>, s: super::diff::DiffSettings) -> Result<CommitView> {
+    super::absent::with_downloads(repo_path, &super::absent::commit(id), || view(repo_path, id, want, s))
+}
+
+fn view(repo_path: &str, id: &str, want: Option<&str>, s: super::diff::DiffSettings) -> Result<CommitView> {
     let repo = super::open_for_reading(repo_path)?;
     let c = repo.find_commit(oid(id)?)?;
     let changes = super::diff::Changes::of_commit(&repo, &c, Default::default(), &[])?;

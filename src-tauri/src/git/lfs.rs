@@ -61,8 +61,9 @@ fn read(repo: &Repository, args: &[&str]) -> String {
 }
 
 /// libgit2 compares LFS files byte for byte with their pointers, so when
-/// git's cached file times are stale a downloaded LFS file looks modified.
-/// `git update-index --refresh` re-checks those through the LFS filter. True
+/// git's cached file times are stale a downloaded LFS file looks modified;
+/// so does a file with another filter (see filters.rs).
+/// `git update-index --refresh` re-checks those through the filter. True
 /// when it did, and `found` may be out of date. Files that really changed
 /// stay in the list: they're read once, not on every refresh.
 pub fn recheck(repo: &Repository, found: &git2::Statuses) -> bool {
@@ -70,11 +71,13 @@ pub fn recheck(repo: &Repository, found: &git2::Statuses) -> bool {
     static SEEN: std::sync::Mutex<Option<std::collections::HashMap<std::path::PathBuf, u64>>> = std::sync::Mutex::new(None);
     let Some(root) = repo.workdir() else { return false };
     let modified: Vec<String> = found.iter().filter(|e| e.status().is_wt_modified()).filter_map(|e| e.path().ok().map(str::to_string)).collect();
-    if modified.is_empty() || !used(repo) {
+    if modified.is_empty() {
         return false;
     }
-    let suspects: Vec<&String> = modified.iter().filter(|p| is_lfs(repo, p)).collect();
-    if suspects.is_empty() || !installed() || super::unasked::names_filters(repo) {
+    let lfs = used(repo) && installed();
+    let others = super::filters::Filters::of(repo);
+    let suspects: Vec<&String> = modified.iter().filter(|p| (lfs && is_lfs(repo, p)) || others.as_ref().is_some_and(|f| f.why(p).is_some())).collect();
+    if suspects.is_empty() || super::unasked::names_filters(repo) {
         return false;
     }
     let state = || {
@@ -154,10 +157,7 @@ pub fn add(repo: &Repository, paths: &[String]) -> Result<()> {
         return Ok(());
     }
     require(repo)?;
-    let mut args = vec!["add", "--"];
-    args.extend(paths.iter().map(String::as_str));
-    run(repo, &args)?;
-    Ok(())
+    super::filters::add(repo, paths)
 }
 
 /// Of `paths`, those stored with LFS (when the repository uses LFS at all).

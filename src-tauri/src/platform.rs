@@ -252,7 +252,17 @@ pub fn find_program(name: &str) -> Option<PathBuf> {
 /// Whether a program that [`quiet_command`] is given by this name (or path)
 /// is there, without starting it.
 pub fn installed(name: &str) -> bool {
-    let file = |p: PathBuf| p.is_file() || (cfg!(windows) && p.extension().is_none() && p.with_extension("exe").is_file());
+    which(name).is_some()
+}
+
+/// Where that program is.
+pub fn which(name: &str) -> Option<PathBuf> {
+    let file = |p: PathBuf| {
+        if p.is_file() {
+            return Some(p);
+        }
+        Some(p.with_extension("exe")).filter(|e| cfg!(windows) && p.extension().is_none() && e.is_file())
+    };
     if name.contains(['/', '\\']) {
         return file(PathBuf::from(name));
     }
@@ -260,7 +270,7 @@ pub fn installed(name: &str) -> bool {
         Some((_, v)) => v.clone(),
         None => std::env::var_os("PATH"),
     };
-    path.is_some_and(|p| std::env::split_paths(&p).any(|d| file(d.join(name))))
+    path.and_then(|p| std::env::split_paths(&p).find_map(|d| file(d.join(name))))
 }
 
 /// A command for a program of the person's, with what their terminal would

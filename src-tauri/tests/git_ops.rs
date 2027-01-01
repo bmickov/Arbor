@@ -1857,6 +1857,263 @@ fn text_is_found_in_files_of_any_language() {
     assert_eq!(lines("ЗДРАВЕЙ", true), ["bg.txt:2:[[4, 11]]"]);
 }
 
+/// Three commits on main over the folders `in` and `out`, and a branch `side`
+/// from the first one, which changes `out` too.
+fn two_folders() -> Repo {
+    let r = Repo::new();
+    for i in 1..4 {
+        for f in ["in/a.txt", "out/b.txt", "out/deep/c.txt"] {
+            r.write(f, &format!("{f}\n{}version {i}\n", "line\n".repeat(20)));
+        }
+        r.commit_all(&format!("c{i}"));
+        if i == 1 {
+            r.git(&["branch", "side"]);
+        }
+    }
+    r.git(&["checkout", "-q", "side"]);
+    r.write("out/side.txt", "side\n");
+    r.write("in/side.txt", "side\n");
+    r.commit_all("side");
+    r.git(&["checkout", "-q", "main"]);
+    r
+}
+
+#[test]
+fn a_sparse_checkout_stays_sparse_and_complete() {
+    let r = two_folders();
+    r.git(&["sparse-checkout", "set", "in"]);
+    let p = &r.path;
+    let there = |f: &str| Path::new(p).join(f).exists();
+    assert!(there("in/a.txt") && !there("out"));
+    let same = |what: &str| {
+        let s = git::status::status(p).unwrap();
+        assert!(s.staged.is_empty() && s.unstaged.is_empty() && s.conflicted.is_empty(), "{what}: {:?} {:?}", s.staged, s.unstaged);
+        assert!(!there("out"), "{what} wrote what was left out");
+        assert_eq!(git::library::summaries(std::slice::from_ref(p))[0].changes, 0);
+        assert!(r.git(&["ls-tree", "-r", "--name-only", "HEAD"]).contains("out/b.txt"), "{what}");
+    };
+    same("opening it");
+
+    // Staging and committing everything leaves the others in place.
+    r.write("in/a.txt", "changed\n");
+    std::fs::remove_file(Path::new(p).join("in/a.txt")).unwrap();
+    r.write("in/new.txt", "new\n");
+    git::patch::stage_all(p).unwrap();
+    assert_eq!(r.git(&["diff", "--cached", "--name-status"]), "D\tin/a.txt\nA\tin/new.txt\n");
+    git::commit::commit(p, "more", false, false).unwrap();
+    same("a commit");
+    git::undo::undo(p).unwrap();
+    git::commit::commit(p, "more", false, false).unwrap();
+
+    // Other branches, which differ in what's left out.
+    git::branches::checkout_branch(p, "side").unwrap();
+    assert!(there("in/side.txt"));
+    same("switching branches");
+    git::branches::checkout_branch(p, "main").unwrap();
+    r.write("in/side.txt", "mine\n");
+    let e = git::branches::checkout_branch(p, "side").unwrap_err().to_string();
+    assert!(e.contains("in/side.txt") && !e.contains("out/"), "{e}");
+    std::fs::remove_file(Path::new(p).join("in/side.txt")).unwrap();
+
+    let m = git::merge::merge(p, "side", false).unwrap();
+    assert_eq!(m.result, "merged");
+    same("a merge");
+    assert!(r.git(&["ls-tree", "-r", "--name-only", "HEAD"]).contains("out/side.txt"));
+    assert!(r.git(&["log", "-1", "--format=%s%n%P"]).starts_with("Merge branch 'side'\n"));
+    git::undo::undo(p).unwrap();
+    same("taking it back");
+    git::rebase::rebase(p, "side").unwrap();
+    same("a rebase");
+
+    // Changes put aside and brought back, and a hard reset.
+    r.write("in/new.txt", "newer\n");
+    git::stash::save(p, None, true, false, false).unwrap();
+    same("a stash");
+    git::stash::pop(p, 0, false).unwrap();
+    assert_eq!(r.read("in/new.txt"), "newer\n");
+    assert!(!there("out"));
+    let first = r.git(&["rev-parse", "HEAD~1"]);
+    git::commit::reset(p, first.trim(), "hard").unwrap();
+    same("a reset");
+}
+
+#[test]
+fn a_partial_clone_downloads_what_is_looked_at() {
+    // git doesn't download by itself from a folder unless it's told that's
+    // all right, in the environment: another process, not to change it for
+    // the other tests.
+    if std::env::var_os("GIT_ALLOW_PROTOCOL").is_none() {
+        let me = ["--exact", "a_partial_clone_downloads_what_is_looked_at", "--nocapture"];
+        let out = Command::new(std::env::current_exe().unwrap()).args(me).env("GIT_ALLOW_PROTOCOL", "file").output().unwrap();
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    let r = two_folders();
+    r.git(&["config", "uploadpack.allowFilter", "true"]);
+    let dir = tempfile::tempdir().unwrap();
+    let to = dir.path().join("clone");
+    let url = if cfg!(windows) { format!("file:///{}", r.path.replace('\\', "/")) } else { format!("file://{}", r.path) };
+    r.git(&["clone", "-q", "-c", "core.autocrlf=false", "--no-local", "--filter=blob:none", &url, to.to_str().unwrap()]);
+    let p = to.to_str().unwrap();
+    let missing = || {
+        let out = Command::new("git").args(["rev-list", "--objects", "--all", "--missing=print"]).current_dir(&to).output().unwrap();
+        String::from_utf8(out.stdout).unwrap().lines().filter(|l| l.starts_with('?')).count()
+    };
+    assert!(missing() > 4, "{} files aren't there yet", missing());
+    let id = |rev: &str| String::from_utf8(Command::new("git").args(["rev-parse", rev]).current_dir(&to).output().unwrap().stdout).unwrap().trim().to_string();
+    let v = git::log::commit_view(p, &id("HEAD~1"), None, Default::default()).unwrap();
+    assert_eq!((v.info.files.len(), v.info.files[0].additions), (3, 1));
+    assert!(v.diff.is_some());
+    let side = git::log::commit_info(p, &id("origin/side")).unwrap();
+    assert_eq!(side.files.len(), 2);
+    assert_eq!(git::review::compare(p, "main", "origin/side", false).unwrap().files.len(), 2);
+    assert!(git::tree::file_content(p, &id("HEAD~2"), "in/a.txt").unwrap().text.unwrap().ends_with("version 1\n"));
+    git::branches::checkout_remote(p, "origin/side", None).unwrap();
+    assert!(to.join("out/side.txt").exists());
+    let s = git::status::status(p).unwrap();
+    assert!(s.staged.is_empty() && s.unstaged.is_empty());
+}
+
+#[test]
+fn a_file_only_announced_is_not_committed() {
+    let r = Repo::new();
+    r.write("a.txt", "a\n");
+    r.commit_all("one");
+    r.write("new.txt", "its contents\n");
+    r.git(&["add", "-N", "new.txt"]);
+    r.write("a.txt", "b\n");
+    let listed = || {
+        let s = git::status::status(&r.path).unwrap();
+        let of = |l: &[git::status::FileEntry]| l.iter().map(|f| format!("{} {}", f.status, f.path)).collect::<Vec<_>>();
+        (of(&s.staged), of(&s.unstaged))
+    };
+    assert_eq!(listed(), (vec![], vec!["modified a.txt".to_string(), "untracked new.txt".into()]));
+    git::patch::stage_files(&r.path, &["a.txt".into()]).unwrap();
+    git::commit::commit(&r.path, "two", false, false).unwrap();
+    assert_eq!(r.git(&["ls-tree", "--name-only", "HEAD"]), "a.txt\n");
+    assert_eq!(listed(), (vec![], vec!["untracked new.txt".to_string()]));
+    // Discarding it deletes it, as for any new file, and can be taken back.
+    git::patch::discard_files(&r.path, &["new.txt".into()]).unwrap();
+    assert!(!Path::new(&r.path).join("new.txt").exists());
+    assert_eq!(listed(), (vec![], vec![]));
+    git::undo::undo(&r.path).unwrap();
+    assert_eq!(r.read("new.txt"), "its contents\n");
+    // Staging it does put it in.
+    r.git(&["add", "-N", "new.txt"]);
+    git::patch::stage_files(&r.path, &["new.txt".into()]).unwrap();
+    git::commit::commit(&r.path, "three", false, false).unwrap();
+    assert_eq!(r.git(&["show", "HEAD:new.txt"]), "its contents\n");
+}
+
+#[test]
+fn an_index_arbor_cannot_read_says_what_to_do() {
+    let r = two_folders();
+    r.git(&["update-index", "--split-index"]);
+    let e = git::status::status(&r.path).unwrap_err().to_string();
+    assert!(e.contains("git update-index --no-split-index"), "{e}");
+    r.git(&["update-index", "--no-split-index"]);
+    git::status::status(&r.path).unwrap();
+    r.git(&["sparse-checkout", "set", "--sparse-index", "in"]);
+    let e = git::status::status(&r.path).unwrap_err().to_string();
+    assert!(e.contains("git sparse-checkout reapply --no-sparse-index"), "{e}");
+    r.git(&["sparse-checkout", "reapply", "--no-sparse-index"]);
+    git::status::status(&r.path).unwrap();
+}
+
+/// A filter that swaps letters (as good as encrypting), and a file in UTF-16.
+fn with_filters() -> Repo {
+    let r = Repo::new();
+    for what in ["clean", "smudge"] {
+        r.git(&["config", &format!("filter.swap.{what}"), "tr a-z n-za-m"]);
+    }
+    r.write(".gitattributes", "*.secret filter=swap\n*.other filter=not-set-up\n*.utf16 working-tree-encoding=UTF-16LE\n");
+    r.write("a.secret", "password one\n");
+    r.write("[a].secret", "in brackets\n");
+    r.write("b.other", "plain\n");
+    r.write("c.utf16", "h\0i\0\n\0");
+    r
+}
+
+#[test]
+fn filtered_files_are_stored_as_git_would() {
+    let r = with_filters();
+    git::patch::stage_files(&r.path, &["a.secret".into(), "b.other".into(), "c.utf16".into(), ".gitattributes".into()]).unwrap();
+    assert_eq!(r.staged_content("a.secret"), "cnffjbeq bar\n");
+    assert_eq!(r.staged_content("b.other"), "plain\n", "a filter that isn't set up does nothing");
+    assert_eq!(r.staged_content("c.utf16"), "hi\n");
+    assert_eq!(r.git(&["ls-files"]).lines().count(), 4, "[a].secret is a name, not a pattern");
+    git::patch::stage_all(&r.path).unwrap();
+    assert_eq!(r.staged_content("[a].secret"), "va oenpxrgf\n");
+    git::commit::commit(&r.path, "one", false, false).unwrap();
+
+    // Lines can't be picked from what isn't stored that way; all of them can.
+    r.write("a.secret", "password one\nand two\nand three\n");
+    let d = git::diff::unstaged_file(&r.path, "a.secret", Default::default()).unwrap().unwrap();
+    let plus: Vec<usize> = d.hunks[0].lines.iter().enumerate().filter(|(_, l)| l.origin == '+').map(|(i, _)| i).collect();
+    let some = [git::patch::Selection { hunk: 0, lines: plus[..1].to_vec() }];
+    let e = git::patch::stage_lines(&r.path, "a.secret", &some, Default::default(), None).unwrap_err().to_string();
+    assert!(e.contains("filter “swap”") && e.contains("as a whole"), "{e}");
+    assert_eq!(r.staged_content("a.secret"), "cnffjbeq bar\n");
+    let all = [git::patch::Selection { hunk: 0, lines: (0..d.hunks[0].lines.len()).collect() }];
+    git::patch::stage_lines(&r.path, "a.secret", &all, Default::default(), None).unwrap();
+    assert!(r.staged_content("a.secret").ends_with("naq guerr\n"));
+    git::commit::commit(&r.path, "two", false, false).unwrap();
+
+    // Deleting one, and a conflict settled by hand.
+    std::fs::remove_file(Path::new(&r.path).join("[a].secret")).unwrap();
+    git::patch::stage_files(&r.path, &["[a].secret".into()]).unwrap();
+    git::commit::commit(&r.path, "three", false, false).unwrap();
+    assert!(!r.git(&["ls-files"]).contains("[a]"));
+    r.git(&["checkout", "-qb", "side", "HEAD~1"]);
+    r.write("a.secret", "side\n");
+    git::patch::stage_all(&r.path).unwrap();
+    git::commit::commit(&r.path, "side", false, false).unwrap();
+    git::branches::checkout_branch(&r.path, "main").unwrap();
+    git::filters::written(&r.path).unwrap();
+    r.write("a.secret", "main\n");
+    git::patch::stage_all(&r.path).unwrap();
+    git::commit::commit(&r.path, "main", false, false).unwrap();
+    git::merge::merge(&r.path, "side", false).unwrap();
+    git::conflict::resolve_with_content(&r.path, "a.secret", "both\n").unwrap();
+    assert_eq!(r.staged_content("a.secret"), "obgu\n");
+}
+
+#[test]
+fn filtered_files_are_written_as_git_would() {
+    let r = with_filters();
+    git::patch::stage_all(&r.path).unwrap();
+    git::commit::commit(&r.path, "one", false, false).unwrap();
+    r.git(&["branch", "old"]);
+    r.write("a.secret", "password two\n");
+    r.write("c.utf16", "h\0o\0\n\0");
+    git::patch::stage_all(&r.path).unwrap();
+    git::commit::commit(&r.path, "two", false, false).unwrap();
+    let clean = || {
+        let s = git::status::status(&r.path).unwrap();
+        assert!(s.staged.is_empty() && s.unstaged.is_empty(), "{:?} {:?}", s.staged, s.unstaged);
+    };
+    git::filters::written(&r.path).unwrap();
+    clean();
+    for (branch, secret, text) in [("old", "password one\n", "h\0i\0\n\0"), ("main", "password two\n", "h\0o\0\n\0")] {
+        git::branches::checkout_branch(&r.path, branch).unwrap();
+        git::filters::written(&r.path).unwrap();
+        assert_eq!((r.read("a.secret"), r.read("c.utf16")), (secret.into(), text.into()), "{branch}");
+        clean();
+    }
+    // Work in progress stays as it is.
+    r.write("a.secret", "being written\n");
+    git::filters::written(&r.path).unwrap();
+    assert_eq!(r.read("a.secret"), "being written\n");
+    git::patch::discard_files(&r.path, &["a.secret".into()]).unwrap();
+    git::filters::written(&r.path).unwrap();
+    assert_eq!(r.read("a.secret"), "password two\n");
+    clean();
+    // A new worktree gets them right away.
+    let other = tempfile::tempdir().unwrap();
+    let at = git::worktree::add(&r.path, &other.path().join("wt").to_string_lossy(), "old", false, None).unwrap();
+    assert_eq!(std::fs::read_to_string(Path::new(&at).join("a.secret")).unwrap(), "password one\n");
+}
+
 #[test]
 fn lfs_files_are_staged_as_pointers_and_checked_out() {
     if !git::lfs::installed() {

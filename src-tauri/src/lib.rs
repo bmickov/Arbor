@@ -537,7 +537,7 @@ async fn lfs_info(repo: String) -> R<git::lfs::LfsInfo> {
 }
 #[tauri::command]
 async fn lfs_checkout(repo: String) -> R<()> {
-    blocking(move || git::lfs::checkout(&repo)).await
+    blocking(move || git::filters::written(&repo)).await
 }
 #[tauri::command]
 async fn lfs_pull(repo: String) -> R<()> {

@@ -221,7 +221,8 @@ fn summarize(path: &str) -> Summary {
     let mut opts = StatusOptions::new();
     opts.include_untracked(true).include_ignored(false).exclude_submodules(true);
     if let Ok(st) = repo.statuses(Some(&mut opts)) {
-        s.changes = st.len();
+        let left = super::absent::LeftOut::of(&repo);
+        s.changes = st.iter().filter(|e| !left.status(e).is_empty()).count();
         s.conflicts = st.iter().filter(|e| e.status().contains(git2::Status::CONFLICTED)).count();
     }
     if let Some(name) = &s.branch {

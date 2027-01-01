@@ -56,7 +56,7 @@ fn describe(path: &Path, name: Option<String>, is_main: bool, here: &Path) -> Wo
         .and_then(|r| {
             let mut o = git2::StatusOptions::new();
             o.include_untracked(false).exclude_submodules(true);
-            r.statuses(Some(&mut o)).ok().map(|s| s.len())
+            super::absent::changed(r, &mut o).ok().map(|s| s.len())
         })
         .unwrap_or(0);
     WorktreeInfo {
@@ -163,6 +163,7 @@ pub fn add(repo_path: &str, path: &str, branch: &str, create: bool, start: Optio
         }
     }
     let wt = made?;
+    let _ = super::filters::written(&wt.path().to_string_lossy());
     Ok(wt.path().to_string_lossy().trim_end_matches(['/', '\\']).to_string())
 }
 

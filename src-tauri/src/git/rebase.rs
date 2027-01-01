@@ -404,9 +404,8 @@ pub fn continue_rebase(repo_path: &str) -> Result<RebaseOutcome> {
         return err("Resolve all conflicts first.");
     }
     // Everything changed in the working tree counts, like `git add -u`.
-    index.update_all(["*"].iter(), None)?;
-    index.write()?;
-    let tree = index.write_tree()?;
+    super::filters::update_all(&repo, &mut index)?;
+    let tree = super::absent::tree_of(&repo, &mut index)?;
     let cur = repo.head()?.peel_to_commit()?;
     let c = repo.find_commit(oid(&p.step.oid)?)?;
     let signing = super::sign::wanted(&repo, None);
@@ -435,7 +434,9 @@ pub fn abort_rebase(repo_path: &str) -> Result<()> {
     let repo = open(repo_path)?;
     let Some(p) = paused(&repo) else { return err("No rebase is paused.") };
     let orig = repo.find_commit(oid(&p.orig_head)?)?;
-    repo.checkout_tree(orig.as_object(), Some(&mut super::forced(&repo)))?;
+    if !super::absent::reset(&repo, orig.id())? {
+        repo.checkout_tree(orig.as_object(), Some(&mut super::forced(&repo)))?;
+    }
     match &p.branch {
         Some(b) => repo.set_head(b)?,
         None => repo.set_head_detached(orig.id())?,
@@ -595,7 +596,7 @@ pub fn fold_into(repo_path: &str, target: &str) -> Result<RebaseOutcome> {
     if index.has_conflicts() {
         return err("Resolve the conflicts first.");
     }
-    let staged = index.write_tree()?;
+    let staged = super::absent::tree_of(&repo, &mut index)?;
     if staged == head.tree_id() {
         return err("Nothing is staged. Stage the changes you want to fold in first.");
     }

@@ -58,7 +58,9 @@ pub fn merge(repo_path: &str, source: &str, no_ff: bool) -> Result<MergeOutcome>
     mo.find_renames(true);
     let mut co = CheckoutBuilder::new();
     co.safe().allow_conflicts(true).conflict_style_merge(true);
-    repo.merge(&[&annotated], Some(&mut mo), Some(&mut co)).map_err(|e| merge_refused(&repo, theirs, e))?;
+    if !super::absent::merge(&repo, source)? {
+        repo.merge(&[&annotated], Some(&mut mo), Some(&mut co)).map_err(|e| merge_refused(&repo, theirs, e))?;
+    }
     // libgit2 names a remote branch by its full ref ("Merge remote-tracking
     // branch 'refs/remotes/origin/main'"); git says 'origin/main'.
     let merge_msg = repo.path().join("MERGE_MSG");
@@ -81,7 +83,7 @@ pub fn merge(repo_path: &str, source: &str, no_ff: bool) -> Result<MergeOutcome>
         return Ok(MergeOutcome { result: "conflicts", conflicts });
     }
 
-    let tree = repo.find_tree(index.write_tree()?)?;
+    let tree = repo.find_tree(super::absent::tree_of(&repo, &mut index)?)?;
     let sig = signature(&repo)?;
     let mut msg = std::fs::read_to_string(repo.path().join("MERGE_MSG"))
         .ok()
@@ -158,7 +160,9 @@ pub fn squash_into(repo_path: &str, source: &str, target: &str) -> Result<MergeO
     mo.find_renames(true);
     let mut co = CheckoutBuilder::new();
     co.safe().allow_conflicts(true).conflict_style_merge(true);
-    repo.merge(&[&repo.find_annotated_commit(theirs)?], Some(&mut mo), Some(&mut co)).map_err(|e| merge_refused(&repo, theirs, e))?;
+    if !super::absent::merge(&repo, source)? {
+        repo.merge(&[&repo.find_annotated_commit(theirs)?], Some(&mut mo), Some(&mut co)).map_err(|e| merge_refused(&repo, theirs, e))?;
+    }
     // Not a merge: drop git's merge state (the commit gets one parent) and
     // leave the message where git leaves it for a squash.
     for f in ["MERGE_HEAD", "MERGE_MODE", "MERGE_MSG"] {

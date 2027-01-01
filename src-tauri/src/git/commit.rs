@@ -89,7 +89,7 @@ pub fn commit_signed(repo_path: &str, message: &str, amend: bool, skip_hooks: bo
         index = repo.index()?;
         index.read(true)?;
     }
-    let tree = repo.find_tree(index.write_tree()?)?;
+    let tree = repo.find_tree(super::absent::tree_of(&repo, &mut index)?)?;
     let sig = signature(&repo)?;
     let before = head_oid(&repo);
     let sign = sign::wanted(&repo, sign);

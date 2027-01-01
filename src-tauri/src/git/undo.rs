@@ -275,8 +275,8 @@ pub fn worktree_mark(repo: &Repository) -> Option<String> {
     let mut o = git2::StatusOptions::new();
     o.include_untracked(true).recurse_untracked_dirs(true).include_ignored(false);
     let mut h = std::hash::DefaultHasher::new();
-    for e in repo.statuses(Some(&mut o)).ok()?.iter() {
-        let path = String::from_utf8_lossy(e.path_bytes()).into_owned();
+    for path in super::absent::changed(repo, &mut o).ok()? {
+        let path = String::from_utf8_lossy(&path).into_owned();
         path.hash(&mut h);
         if let Ok(full) = super::in_workdir(root, &path) {
             fingerprint(&full).hash(&mut h);
@@ -294,7 +294,7 @@ pub fn index_tree(repo: &Repository) -> Option<String> {
     if index.has_conflicts() {
         return None;
     }
-    index.write_tree().ok().map(|t| t.to_string())
+    super::absent::tree_of(repo, &mut index).ok().map(|t| t.to_string())
 }
 
 /// Record `ResetHead` after an operation moved HEAD from `before` to the current HEAD.
@@ -540,7 +540,7 @@ impl Before {
 pub fn before_hard_reset(repo: &Repository, target: Oid) -> Result<Before> {
     let mut o = git2::StatusOptions::new();
     o.include_untracked(false).include_ignored(false);
-    let mut paths: Vec<String> = repo.statuses(Some(&mut o))?.iter().filter_map(|e| e.path().ok().map(str::to_string)).collect();
+    let mut paths: Vec<String> = super::absent::changed(repo, &mut o)?.into_iter().filter_map(|p| String::from_utf8(p).ok()).collect();
     let (index, to) = (repo.index()?, repo.find_commit(target)?.tree()?);
     let head = super::head_oid(repo).and_then(|h| repo.find_commit(h).ok()?.tree().ok());
     for d in repo.diff_tree_to_tree(head.as_ref(), Some(&to), None)?.deltas() {
@@ -590,8 +590,7 @@ pub fn record_hard_reset(repo: &Repository, label: impl Into<String>, head: Opti
 fn changed_paths(repo: &Repository) -> Result<Vec<String>> {
     let mut o = git2::StatusOptions::new();
     o.include_untracked(true).recurse_untracked_dirs(true).include_ignored(false);
-    let found = repo.statuses(Some(&mut o))?;
-    Ok(found.iter().filter_map(|e| e.path().ok().map(str::to_string)).filter(|p| !p.ends_with('/')).collect())
+    Ok(super::absent::changed(repo, &mut o)?.into_iter().filter_map(|p| String::from_utf8(p).ok()).filter(|p| !p.ends_with('/')).collect())
 }
 
 fn note_after(repo: &Repository, files: &mut [SavedFile]) {
@@ -829,6 +828,16 @@ pub fn reset_worktree_hard(repo: &Repository) -> Result<()> {
     if let Some(h) = super::head_oid(repo) {
         hard_reset_to(repo, h)?;
     }
-    repo.checkout_head(Some(super::forced(repo).remove_untracked(true)))?;
+    if !super::absent::sparse(repo) {
+        repo.checkout_head(Some(super::forced(repo).remove_untracked(true)))?;
+        return Ok(());
+    }
+    // (That would write the files a sparse checkout leaves out.)
+    let Some(root) = repo.workdir() else { return Ok(()) };
+    for p in changed_paths(repo)? {
+        let full = super::in_workdir(root, &p)?;
+        let _ = std::fs::remove_file(&full);
+        super::remove_empty_folders(root, &full);
+    }
     Ok(())
 }

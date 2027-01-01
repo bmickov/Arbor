@@ -76,22 +76,45 @@ pub fn names_transport(repo: &Repository) -> bool {
 }
 
 /// The repository's own config names programs that files go through on their
-/// way in and out, other than Git LFS as `git lfs install --local` sets it up.
+/// way in and out, other than Git LFS as `git lfs install --local` sets it up
+/// and the git-crypt that's installed here.
 pub fn names_filters(repo: &Repository) -> bool {
     const LFS: &[&str] = &["git-lfs clean -- %f", "git-lfs smudge -- %f", "git-lfs smudge --skip -- %f", "git-lfs filter-process", "git-lfs filter-process --skip"];
     own_setting(repo, |k, v| {
         let filter = k.starts_with("filter.") && [".clean", ".smudge", ".process"].iter().any(|s| k.ends_with(s));
-        (filter && !v.trim().is_empty() && !LFS.contains(&v.trim())) || k.starts_with("lfs.extension.") || k.starts_with("lfs.customtransfer.") || k == "lfs.standalonetransferagent"
+        (filter && !v.trim().is_empty() && !LFS.contains(&v.trim()) && !git_crypt(v.trim())) || k.starts_with("lfs.extension.") || k.starts_with("lfs.customtransfer.") || k == "lfs.standalonetransferagent"
     })
 }
 
+/// What `git-crypt unlock` puts in a repository's config: `"<its path>"
+/// clean` (or smudge), with the name of the key if that isn't the default.
+fn git_crypt(command: &str) -> bool {
+    let Some((path, rest)) = command.strip_prefix('"').and_then(|c| c.split_once("\" ")) else { return false };
+    let key = match rest.split_once(' ') {
+        Some((what, key)) if what == "clean" || what == "smudge" => key.strip_prefix("--key-name="),
+        _ => (rest == "clean" || rest == "smudge").then_some("default"),
+    };
+    key.is_some_and(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)))
+        && (path == "git-crypt" || crate::platform::which("git-crypt").is_some_and(|p| p == std::path::Path::new(path)))
+}
+
 /// Objects can be missing, to be fetched when git needs them.
-fn partial(repo: &Repository) -> bool {
+pub fn partial(repo: &Repository) -> bool {
     own_setting(repo, |k, v| k == "extensions.partialclone" || (k.starts_with("remote.") && k.ends_with(".promisor") && git2::Config::parse_bool(v).unwrap_or(true)))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn git_crypt_is_known_by_its_own_commands() {
+        for ok in ["\"git-crypt\" clean", "\"git-crypt\" smudge --key-name=team_2"] {
+            assert!(super::git_crypt(ok), "{ok}");
+        }
+        for no in ["git-crypt clean", "\"./git-crypt\" clean", "\"/tmp/git-crypt\" clean", "\"git-crypt\" clean; x", "\"git-crypt\" clean --key-name=a;x", "\"git-crypt\" clean --key-name=", "\"git-crypt\" run", "\"git-crypt\""] {
+            assert!(!super::git_crypt(no), "{no}");
+        }
+    }
+
     #[test]
     fn hooks_are_looked_for_in_a_file() {
         let path = super::no_hooks();

@@ -586,6 +586,10 @@ pub fn commit_file(repo_path: &str, id: &str, path: &str, s: DiffSettings) -> Re
 }
 
 pub fn commit_file_listed(repo_path: &str, id: &str, path: &str, old_path: Option<&str>, listed: bool, s: DiffSettings) -> Result<Option<FileDiff>> {
+    super::absent::with_downloads(repo_path, &super::absent::commit(id), || one_file(repo_path, id, path, old_path, listed, s))
+}
+
+fn one_file(repo_path: &str, id: &str, path: &str, old_path: Option<&str>, listed: bool, s: DiffSettings) -> Result<Option<FileDiff>> {
     let repo = super::open_for_reading(repo_path)?;
     let mut paths = vec![];
     if listed {
@@ -600,6 +604,10 @@ pub fn commit_file_listed(repo_path: &str, id: &str, path: &str, old_path: Optio
 /// Content of a file at a revision (or the working tree when `rev` is None),
 /// used for image previews and the full-file view.
 pub fn file_at(repo_path: &str, rev: Option<&str>, path: &str) -> Result<Option<Vec<u8>>> {
+    super::absent::with_downloads(repo_path, &["cat-file", "blob", &format!("{}:{path}", rev.unwrap_or(""))], || contents(repo_path, rev, path))
+}
+
+fn contents(repo_path: &str, rev: Option<&str>, path: &str) -> Result<Option<Vec<u8>>> {
     let repo = open(repo_path)?;
     match rev {
         None => {

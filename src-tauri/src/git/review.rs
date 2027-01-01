@@ -463,6 +463,11 @@ fn changes<'a>(repo: &'a Repository, base: Oid, target: Oid, s: super::diff::Dif
 }
 
 pub fn compare(repo_path: &str, base: &str, target: &str, direct: bool) -> Result<Comparison> {
+    let range = format!("{base}{}{target}", if direct { ".." } else { "..." });
+    super::absent::with_downloads(repo_path, &["diff", "--stat", "-M", "--no-textconv", "--no-ext-diff", &range, "--"], || comparison(repo_path, base, target, direct))
+}
+
+fn comparison(repo_path: &str, base: &str, target: &str, direct: bool) -> Result<Comparison> {
     let repo = super::open_for_reading(repo_path)?;
     let b = super::branches::resolve(&repo, base)?;
     let t = super::branches::resolve(&repo, target)?;
@@ -486,6 +491,11 @@ pub fn compare(repo_path: &str, base: &str, target: &str, direct: bool) -> Resul
 
 /// One file's diff within a comparison.
 pub fn compare_file(repo_path: &str, base: &str, target: &str, path: &str, s: super::diff::DiffSettings, direct: bool) -> Result<Option<super::diff::FileDiff>> {
+    let range = format!("{base}{}{target}", if direct { ".." } else { "..." });
+    super::absent::with_downloads(repo_path, &["diff", "--stat", "-M", "--no-textconv", "--no-ext-diff", &range, "--"], || compared_file(repo_path, base, target, path, s, direct))
+}
+
+fn compared_file(repo_path: &str, base: &str, target: &str, path: &str, s: super::diff::DiffSettings, direct: bool) -> Result<Option<super::diff::FileDiff>> {
     let repo = super::open_for_reading(repo_path)?;
     let b = super::branches::resolve(&repo, base)?;
     let t = super::branches::resolve(&repo, target)?;

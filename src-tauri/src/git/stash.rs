@@ -230,6 +230,7 @@ fn stash_commit(repo: &Repository, repo_path: &str, sig: &git2::Signature, msg: 
     let mut staged: Vec<String> = vec![];
     let mut worktree: Vec<String> = vec![];
     let mut untracked: Vec<String> = vec![];
+    let left = super::absent::LeftOut::of(repo);
     for e in repo.statuses(Some(&mut so))?.iter() {
         let Ok(path) = e.path() else { continue };
         // A staged rename is one entry; the list shows it by its new name.
@@ -241,7 +242,7 @@ fn stash_commit(repo: &Repository, repo_path: &str, sig: &git2::Signature, msg: 
         if !chosen(path) && !renamed.as_ref().is_some_and(|(n, o)| chosen(n) || chosen(o)) {
             continue;
         }
-        let mut st = e.status();
+        let mut st = left.status(&e);
         if st.contains(git2::Status::WT_NEW) {
             // A repository of its own inside this one: git leaves it be, too.
             if path.ends_with('/') {

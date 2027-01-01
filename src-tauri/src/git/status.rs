@@ -168,9 +168,15 @@ fn describe(repo: &Repository, statuses: &git2::Statuses) -> Result<WorkingStatu
     let mut unstaged = Vec::new();
     let mut conflicted = Vec::new();
 
+    let left = super::absent::LeftOut::of(repo);
+    let index = repo.index()?;
     for e in statuses.iter() {
-        let s = e.status();
+        let mut s = left.status(&e);
         let path = String::from_utf8_lossy(e.path_bytes()).into_owned();
+        // `git add -N`: still a new file, for all that's in the index.
+        if s.contains(Status::INDEX_NEW) && index.get_path(std::path::Path::new(&path), 0).is_some_and(|e| super::absent::announced(&e)) {
+            s = if s.contains(Status::WT_DELETED) { Status::CURRENT } else { Status::WT_NEW };
+        }
         if s.contains(Status::CONFLICTED) {
             conflicted.push(FileEntry { path, old_path: None, status: "conflicted" });
             continue;
