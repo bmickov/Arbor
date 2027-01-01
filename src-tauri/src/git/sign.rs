@@ -4,7 +4,7 @@
 //! `gpg.ssh.allowedSignersFile`) and the same external programs.
 
 use super::{err, open, Error, Result};
-use crate::platform::quiet_command;
+use crate::platform::{installed, quiet_command};
 use git2::{Commit, Oid, Repository, Signature, Tree};
 use serde::Serialize;
 use std::io::Write;
@@ -73,20 +73,8 @@ pub struct SigningSettings {
     pub allowed_signers: String,
 }
 
-/// The program for a format is there. This is looked at whenever a repository
-/// is opened, so only the one from your own settings is started to find out:
-/// the repository's config can't name one to run just by being looked at.
-fn available(cfg: &git2::Config, own: &git2::Config, f: Format, arg: &str) -> bool {
-    let p = program(cfg, f);
-    if p != program(own, f) {
-        return crate::platform::find_program(&p).is_some();
-    }
-    quiet_command(p).arg(arg).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok()
-}
-
 pub fn settings(repo_path: &str) -> Result<SigningSettings> {
     let repo = open(repo_path)?;
-    let own = git2::Config::open_default().and_then(|mut c| c.snapshot())?;
     let cfg = repo.config()?.snapshot()?;
     let enabled = cfg.get_bool("commit.gpgsign").unwrap_or(false);
     let local = repo.config()?.open_level(git2::ConfigLevel::Local).ok();
@@ -101,8 +89,10 @@ pub fn settings(repo_path: &str) -> Result<SigningSettings> {
         format: format.name().into(),
         key: get(&cfg, "user.signingkey").unwrap_or_default(),
         scope: scope.into(),
-        gpg_available: available(&cfg, &own, Format::Gpg, "--version"),
-        ssh_available: available(&cfg, &own, Format::Ssh, "-?"),
+        // Looked for, not started: this is asked whenever a repository is
+        // opened, and its config could name any program to run.
+        gpg_available: installed(&program(&cfg, Format::Gpg)),
+        ssh_available: installed(&program(&cfg, Format::Ssh)),
         allowed_signers: get(&cfg, "gpg.ssh.allowedSignersFile").unwrap_or_default(),
     })
 }

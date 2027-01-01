@@ -249,6 +249,20 @@ pub fn find_program(name: &str) -> Option<PathBuf> {
     dirs.into_iter().filter(|d| d.is_absolute()).find_map(|d| file(d.join(name)))
 }
 
+/// Whether a program that [`quiet_command`] is given by this name (or path)
+/// is there, without starting it.
+pub fn installed(name: &str) -> bool {
+    let file = |p: PathBuf| p.is_file() || (cfg!(windows) && p.extension().is_none() && p.with_extension("exe").is_file());
+    if name.contains(['/', '\\']) {
+        return file(PathBuf::from(name));
+    }
+    let path = match host_env().iter().find(|(k, _)| k == "PATH") {
+        Some((_, v)) => v.clone(),
+        None => std::env::var_os("PATH"),
+    };
+    path.is_some_and(|p| std::env::split_paths(&p).any(|d| file(d.join(name))))
+}
+
 /// A command for a program of the person's, with what their terminal would
 /// give it: many are scripts that look for others on the PATH (node, say).
 pub fn person_command(program: &Path) -> Command {
@@ -611,6 +625,19 @@ mod tests {
         assert!(open_path("file:///etc/passwd").is_err());
         assert!(open_path("ms-msdt:/id x").is_err());
         assert!(open_path("javascript:alert(1)").is_err());
+    }
+
+    #[test]
+    fn programs_are_found_without_starting_them() {
+        assert!(installed("git"));
+        assert!(!installed("no-such-program-for-arbor"));
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("signer.exe");
+        assert!(!installed(&file.to_string_lossy()));
+        std::fs::write(&file, "").unwrap();
+        assert!(installed(&file.to_string_lossy()));
+        // A folder by that name is no program.
+        assert!(!installed(&dir.path().to_string_lossy()));
     }
 
     #[test]

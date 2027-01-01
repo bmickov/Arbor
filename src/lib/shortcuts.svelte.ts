@@ -31,7 +31,7 @@ function view(v: View) {
   // A file's history covers the views: going to one closes it.
   app.fileHistoryPath = null;
   app.view = v;
-  if (v === "history" && !app.log.length) app.loadLog();
+  if (v === "history") app.ensureLog();
 }
 
 /** A command about the branch you're on, when you are on one. */

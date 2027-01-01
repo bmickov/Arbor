@@ -96,7 +96,7 @@
     const path = app.path;
     if (!path) return;
     api.trackedFiles(path).then((f) => (files = f)).catch(() => (files = []));
-    if (!app.log.length) app.loadLog();
+    app.ensureLog();
   });
 
   const close = () => (app.quick = false);

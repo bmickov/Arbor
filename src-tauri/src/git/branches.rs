@@ -118,6 +118,8 @@ pub fn refs(repo_path: &str) -> Result<Refs> {
 
 fn build_refs(repo: &Repository) -> Result<Refs> {
     let cfg = repo.config()?.snapshot()?;
+    // (Asking each branch whether it's HEAD reads HEAD every time.)
+    let head = repo.find_reference("HEAD").ok().and_then(|h| h.symbolic_target().ok().flatten().map(str::to_string));
     let mut local = vec![];
     for b in repo.branches(Some(BranchType::Local))? {
         let (b, _) = b?;
@@ -136,7 +138,7 @@ fn build_refs(repo: &Repository) -> Result<Refs> {
         local.push(LocalBranch {
             name,
             oid: target.to_string(),
-            is_head: b.is_head(),
+            is_head: head.is_some() && b.get().name().ok() == head.as_deref(),
             upstream,
             upstream_gone: gone,
             ahead,

@@ -110,6 +110,9 @@
 
   const st = $derived(app.status);
   const refs = $derived(app.refs);
+  // Opening a repository changes its path first, then what's in it: what is
+  // looked up for the lists below waits for both, and is asked for once.
+  const loaded = $derived(!!app.refs);
   const changeCount = $derived((st?.staged.length ?? 0) + (st?.unstaged.length ?? 0) + (st?.conflicted.length ?? 0));
   const lowFilter = $derived(filter.toLowerCase());
   const match = (s: string) => !filter || s.toLowerCase().includes(lowFilter);
@@ -189,7 +192,7 @@
   $effect(() => {
     void app.refsVersion;
     const p = app.path;
-    if (!p) return;
+    if (!p || !loaded) return;
     api.stackList(p).then((s) => {
       if (app.path !== p) return;
       stacks = s;
@@ -289,7 +292,7 @@
   function go(v: View) {
     if (v === "history" && app.view === "history" && app.scope !== "all") app.setScope("all");
     app.view = v;
-    if (v === "history" && !app.log.length) app.loadLog();
+    if (v === "history") app.ensureLog();
   }
 
   function dropOnRemote(p: Payload, remote: string, e: PointerEvent) {
@@ -309,6 +312,7 @@
     void app.version;
     const refs = app.refsVersion;
     const p = app.path;
+    if (!loaded) return;
     const look = () => {
       looked = { at: Date.now(), refs };
       api.worktrees(p).then((w) => app.path === p && (worktrees = w)).catch(() => (worktrees = []));

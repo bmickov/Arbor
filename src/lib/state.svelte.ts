@@ -456,7 +456,7 @@ class App {
   active = $state(-1);
 
   /** Refreshes running now, by repository, and the one to follow each. */
-  private refreshes = new Map<string, { done: Promise<void>; again: Promise<void> | null; log: boolean }>();
+  private refreshes = new Map<string, { done: Promise<void>; again: Promise<void> | null; log: boolean; withLog: boolean }>();
   private lastSig = "";
   /** How long the last refresh took (ms) and when it finished: background
    *  refreshes space themselves out on repositories where they're slow. */
@@ -864,6 +864,7 @@ class App {
 
   private async restoreTabsInner(extra: string | null) {
     const session = this.settings.restoreSession ? this.loadSession() : null;
+    let active = -1;
     if (!this.settings.restoreSession) this.forgetSession();
     try {
       localStorage.removeItem(TABS_KEY);
@@ -871,23 +872,23 @@ class App {
     } catch {}
     if (session) {
       this.layout = { ...structuredClone(DEFAULT_LAYOUT), ...session.layout, sections: { ...DEFAULT_LAYOUT.sections, ...session.layout?.sections }, folders: { ...session.layout?.folders }, sizes: { ...session.layout?.sizes } };
-      for (const t of session.tabs) {
-        try {
-          const info = await api.openRepo(t.path, true);
-          if (this.tabs.some((x) => x.path === info.path)) continue;
-          const name = library.repos.find((r) => r.path === info.path)?.name ?? info.name;
-          this.tabs.push({ path: info.path, name, saved: t.ui ? { ...t.ui } : null });
-        } catch {
-          // The folder is gone; drop the tab quietly.
-        }
+      // (A tab whose folder is gone is dropped quietly.)
+      const found = await Promise.all(session.tabs.map((t) => api.openRepo(t.path, true).catch(() => null)));
+      for (const [i, info] of found.entries()) {
+        if (!info || this.tabs.some((x) => x.path === info.path)) continue;
+        const name = library.repos.find((r) => r.path === info.path)?.name ?? info.name;
+        const ui = session.tabs[i].ui;
+        this.tabs.push({ path: info.path, name, saved: ui ? { ...ui } : null });
+        // The one you were in, or the one before it when that one is gone.
+        if (i <= session.active) active = this.tabs.length - 1;
       }
+      if (session.active >= 0 && active < 0 && this.tabs.length) active = 0;
     }
     if (extra) {
       await this.open(extra);
       return;
     }
-    const idx = Math.min(session?.active ?? -1, this.tabs.length - 1);
-    this.switchTo(this.tabs.length ? idx : -1);
+    this.switchTo(active);
   }
 
   /**
@@ -904,7 +905,7 @@ class App {
       now.log ||= withLog;
       return (now.again ??= now.done.then(() => (this.path === p ? this.refresh(now.log) : undefined)));
     }
-    const run = { done: Promise.resolve(), again: null, log: false };
+    const run = { done: Promise.resolve(), again: null as Promise<void> | null, log: false, withLog };
     this.refreshes.set(p, run);
     return (run.done = this.refreshOnce(p, withLog).finally(() => this.refreshes.delete(p)));
   }
@@ -1118,6 +1119,12 @@ class App {
     } finally {
       if (seq === this.logSeq) this.logLoading = false;
     }
+  }
+
+  /** The history is about to be shown: load it, unless that's under way. */
+  ensureLog() {
+    if (!this.path || this.log.length || this.logLoading || this.refreshes.get(this.path)?.withLog) return;
+    this.loadLog();
   }
 
   async loadMoreLog() {
