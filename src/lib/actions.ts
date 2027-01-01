@@ -1,7 +1,7 @@
 // User-facing operations that need confirmation, naming or follow-up
 // choices. Menus, buttons and drag-and-drop all call into these.
 
-import { open as pickFile, save as pickSaveFile } from "@tauri-apps/plugin-dialog";
+import { pickPath, pickSaveFile } from "./dialogs";
 import { api, type Autosquash, type BranchNews, type CommitRow, type MergeOutcome, type OpenRequest, type PullOutcome, type RebaseAction, type RefLabel, type Step } from "./api";
 import type { Payload } from "./drag.svelte";
 import { relTime } from "./format";
@@ -1364,7 +1364,7 @@ export async function saveChangesPatch() {
 
 /** Apply a .patch file to the working copy; an email patch's message is put in the commit composer. */
 export async function applyPatch() {
-  const file = await pickFile({ title: "Apply a patch", multiple: false, directory: false, filters: [{ name: "Patch", extensions: ["patch", "diff", "eml", "txt"] }] });
+  const file = await pickPath({ title: "Apply a patch", multiple: false, directory: false, filters: [{ name: "Patch", extensions: ["patch", "diff", "eml", "txt"] }] });
   if (typeof file !== "string") return;
   const r = await app.act("Applying patch", () => api.applyPatch(P(), file));
   if (!r) return;

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { keyText, shortPath } from "../lib/platform";
-  import { open as pickFolder } from "@tauri-apps/plugin-dialog";
+  import { pickPath } from "../lib/dialogs";
   import * as act from "../lib/actions";
   import { library } from "../lib/library.svelte";
   import { nav } from "../lib/nav.svelte";
@@ -59,7 +59,7 @@
     const items: MenuItem[] = [
       { label: "All repositories", hint: "Ctrl+T", action: () => app.switchTo(-1) },
       { label: "Open repository…", action: async () => {
-        const d = await pickFolder({ directory: true });
+        const d = await pickPath({ directory: true });
         if (typeof d === "string") app.open(d);
       } },
       ...(recent.length ? [{ separator: true } as MenuItem] : []),

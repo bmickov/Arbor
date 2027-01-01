@@ -3,6 +3,7 @@
   import * as act from "../lib/actions";
   import { draggable, dropTarget } from "../lib/drag.svelte";
   import { library } from "../lib/library.svelte";
+  import { countFiles } from "../lib/paths";
   import { app } from "../lib/state.svelte";
   import { menu } from "../lib/ui.svelte";
   import Icon from "./Icon.svelte";
@@ -44,7 +45,7 @@
   function info(path: string, active: boolean) {
     if (active && app.status) {
       const s = app.status;
-      return { changes: s.staged.length + s.unstaged.length + s.conflicted.length, conflicts: s.conflicted.length, behind: s.behind };
+      return { changes: countFiles(s.staged, s.unstaged, s.conflicted), conflicts: s.conflicted.length, behind: s.behind };
     }
     const s = library.summaries[path];
     return s ? { changes: s.changes, conflicts: s.conflicts, behind: s.behind } : null;

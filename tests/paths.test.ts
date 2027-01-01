@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { byName, fullPath } from "../src/lib/paths.ts";
+import { byName, countFiles, fullPath } from "../src/lib/paths.ts";
 
 test("folders as people type them", () => {
   const at = (t: string, base?: string) => fullPath(t, "/home/me", base);
@@ -16,4 +16,11 @@ test("folders as people type them", () => {
 
 test("names sort the way people read them", () => {
   assert.deepEqual(["file10", "b", "File2", "a", "file1"].sort(byName), ["a", "b", "file1", "File2", "file10"]);
+});
+
+test("a partly staged file is one changed file", () => {
+  const files = (...names: string[]) => names.map((path) => ({ path }));
+  assert.equal(countFiles(files("a", "b"), files("b", "c"), files("d")), 4);
+  assert.equal(countFiles(files("a"), [], undefined), 1);
+  assert.equal(countFiles(undefined, undefined), 0);
 });

@@ -30,3 +30,10 @@ export function fullPath(text: string, home: string, base?: string): string | nu
 const NAMES = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 /** Names in the order people expect: "file2" before "file10", whatever their case. */
 export const byName = (a: string, b: string) => NAMES.compare(a, b);
+
+/** How many files these lists hold. One that's partly staged is in two of them, and is still one file. */
+export function countFiles(...lists: ({ path: string }[] | undefined)[]): number {
+  const filled = lists.filter((l) => l?.length);
+  if (filled.length < 2) return filled[0]?.length ?? 0;
+  return new Set(filled.flatMap((l) => l!.map((f) => f.path))).size;
+}

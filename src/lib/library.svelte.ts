@@ -2,7 +2,7 @@
 // status summaries for the repository manager and tab bar.
 
 import { listen } from "@tauri-apps/api/event";
-import { open as pickFolder } from "@tauri-apps/plugin-dialog";
+import { pickPath } from "./dialogs";
 import { EXAMPLE_PATH, typedPath } from "./platform";
 import { api, type Bookmark, type Creds, type Group, type Library, type RepoSummary } from "./api";
 import { dialog, toasts, type Toast } from "./ui.svelte";
@@ -123,7 +123,7 @@ class LibraryState {
   }
 
   async addFolders() {
-    const dir = await pickFolder({ directory: true, multiple: true, title: "Add repositories" });
+    const dir = await pickPath({ directory: true, multiple: true, title: "Add repositories" });
     const dirs = Array.isArray(dir) ? dir : typeof dir === "string" ? [dir] : [];
     const added: string[] = [];
     for (const d of dirs) {
@@ -142,8 +142,8 @@ class LibraryState {
   }
 
   async scanFolder() {
-    const dir = await pickFolder({ directory: true, title: "Find repositories in a folder" });
-    if (typeof dir !== "string") return;
+    const dir = await pickPath({ directory: true, title: "Find repositories in a folder" });
+    if (typeof dir !== "string" || this.waitForBulk()) return;
     this.bulk = "Looking for repositories…";
     let found: string[] = [];
     try {
@@ -186,6 +186,7 @@ class LibraryState {
 
   /** Returns the cloned repository's path, or null. */
   async clone(): Promise<string | null> {
+    if (this.waitForBulk()) return null;
     const r = await dialog.show({
       title: "Clone a repository",
       fields: [
@@ -204,8 +205,8 @@ class LibraryState {
     const url = String(r.values.url).trim();
     let dest = typedPath(String(r.values.dest ?? "")) ?? "";
     if (!dest) {
-      const parent = await pickFolder({ directory: true, title: "Choose where to clone into" });
-      if (typeof parent !== "string") return null;
+      const parent = await pickPath({ directory: true, title: "Choose where to clone into" });
+      if (typeof parent !== "string" || this.waitForBulk()) return null;
       const name = url.replace(/\/+$/, "").split(/[/:]/).pop()!.replace(/\.git$/, "");
       dest = `${parent.replace(/\/+$/, "")}/${name}`;
     }
@@ -259,7 +260,7 @@ class LibraryState {
   }
 
   async create(): Promise<string | null> {
-    const dir = await pickFolder({ directory: true, title: "Choose a folder for the new repository" });
+    const dir = await pickPath({ directory: true, title: "Choose a folder for the new repository" });
     if (typeof dir !== "string") return null;
     try {
       const info = await api.initRepo(dir);
@@ -527,7 +528,7 @@ class LibraryState {
   }
 
   async locate(path: string): Promise<string | null> {
-    const dir = await pickFolder({ directory: true, title: "Where is this repository now?" });
+    const dir = await pickPath({ directory: true, title: "Where is this repository now?" });
     if (typeof dir !== "string") return null;
     try {
       const info = await api.openRepo(dir);

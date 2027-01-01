@@ -11,6 +11,7 @@
   import { api, type Stacked, type SubmoduleInfo, type WorktreeInfo } from "../lib/api";
   import { branchTree } from "../lib/branchtree";
   import { draggable, dropTarget, type Payload } from "../lib/drag.svelte";
+  import { countFiles } from "../lib/paths";
   import { arrows } from "../lib/rows";
   import { app, type View } from "../lib/state.svelte";
   import { tidy } from "../lib/tidy.svelte";
@@ -113,7 +114,7 @@
   // Opening a repository changes its path first, then what's in it: what is
   // looked up for the lists below waits for both, and is asked for once.
   const loaded = $derived(!!app.refs);
-  const changeCount = $derived((st?.staged.length ?? 0) + (st?.unstaged.length ?? 0) + (st?.conflicted.length ?? 0));
+  const changeCount = $derived(countFiles(st?.staged, st?.unstaged, st?.conflicted));
   const lowFilter = $derived(filter.toLowerCase());
   const match = (s: string) => !filter || s.toLowerCase().includes(lowFilter);
   // (A filter finds archived branches too.)

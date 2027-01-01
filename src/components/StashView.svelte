@@ -3,6 +3,7 @@
   import * as act from "../lib/actions";
   import { draggable } from "../lib/drag.svelte";
   import { relTime, fullDate } from "../lib/format";
+  import { countFiles } from "../lib/paths";
   import { arrows, range } from "../lib/rows";
   import { app } from "../lib/state.svelte";
   import { menu } from "../lib/ui.svelte";
@@ -83,7 +84,7 @@
 </script>
 
 {#if !app.stashes.length}
-  {@const changed = (app.status?.staged.length ?? 0) + (app.status?.unstaged.length ?? 0)}
+  {@const changed = countFiles(app.status?.staged, app.status?.unstaged)}
   <!-- Nothing to list: one blank slate across the whole view, not an empty
        list beside an empty pane. -->
   <div class="stashes none">

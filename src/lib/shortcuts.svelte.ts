@@ -2,7 +2,7 @@
 // user overrides from settings, and a single keydown dispatcher.
 
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { open as pickFolder } from "@tauri-apps/plugin-dialog";
+import { pickPath } from "./dialogs";
 import { api } from "./api";
 import { IS_MAC, IS_WINDOWS, keyParts, keysFrom } from "./platform";
 import * as act from "./actions";
@@ -49,7 +49,7 @@ export const COMMANDS: Command[] = [
   { id: "shortcuts", label: "Show keyboard shortcuts", group: "General", keys: ["Ctrl+/", "F1"], inInputs: true, run: () => (app.prefs = "keyboard") },
   { id: "repos", label: "Show all repositories", group: "General", keys: ["Ctrl+T"], inInputs: true, run: () => app.switchTo(-1) },
   { id: "open", label: "Open a repository…", group: "General", keys: ["Ctrl+O"], run: async () => {
-    const d = await pickFolder({ directory: true, title: "Open a repository" });
+    const d = await pickPath({ directory: true, title: "Open a repository" });
     if (typeof d === "string") app.open(d);
   } },
   { id: "sidebar", label: "Show or hide the sidebar", group: "General", keys: ["Ctrl+\\"], repo: true, run: () => (app.layout.sidebarHidden = !app.layout.sidebarHidden) },
