@@ -226,7 +226,7 @@ fn stash_commit(repo: &Repository, repo_path: &str, sig: &git2::Signature, msg: 
     let some = chooser(paths);
     let chosen = |p: &str| paths.is_empty() || some(p);
     let mut so = git2::StatusOptions::new();
-    so.include_untracked(include_untracked || !paths.is_empty()).recurse_untracked_dirs(true).include_ignored(false).renames_head_to_index(true);
+    so.include_untracked(include_untracked || !paths.is_empty()).recurse_untracked_dirs(true).include_ignored(false).renames_head_to_index(!paths.is_empty());
     let mut staged: Vec<String> = vec![];
     let mut worktree: Vec<String> = vec![];
     let mut untracked: Vec<String> = vec![];

@@ -24,9 +24,11 @@ pub mod net;
 pub mod patch;
 pub mod rebase;
 pub mod remote;
+pub mod renames;
 pub mod repo;
 pub mod review;
 pub mod sign;
+pub mod spread;
 pub mod stack;
 pub mod stash;
 pub mod status;
@@ -60,9 +62,15 @@ pub enum Error {
 /// with a hundred files (a tree of a few KB) is unpacked again on every visit;
 /// walking history re-reads the same big trees thousands of times. Caching
 /// them makes history, file history, blame and search several times faster.
+///
+/// It also works out every object's hash again each time it reads one, which
+/// takes longer than reading it. Git doesn't: damage is found by the checksum
+/// in the compressed data (which libgit2 checks as well), by `git fsck`, and
+/// when objects come in from a remote, which are hashed in any case.
 pub fn init() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| unsafe {
+        git2::opts::strict_hash_verification(false);
         let _ = git2::opts::set_cache_object_limit(git2::ObjectType::Tree, 4 << 20);
         let _ = git2::opts::set_cache_object_limit(git2::ObjectType::Commit, 64 << 10);
     });

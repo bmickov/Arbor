@@ -1,8 +1,11 @@
 //! Diffs for the working copy, the index and commits.
 
+use super::renames::{self, Side};
 use super::{oid, open, Result};
 use git2::{Delta, Diff, DiffFindOptions, DiffOptions, Patch, Repository};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 /// Diffs whose text is bigger than this are summarized instead of rendered.
 /// It only guards against running the UI out of memory: a million lines of
@@ -167,24 +170,40 @@ fn find_renames(diff: &mut Diff) -> Result<()> {
 /// `held_back` set, when more than `max_lines` lines changed.
 pub fn file_diff(diff: &Diff, idx: usize, with_lines: bool, max_lines: Option<usize>) -> Result<FileDiff> {
     let delta = diff.get_delta(idx).expect("delta index in range");
-    let new_path = delta.new_file().path().map(|p| p.to_string_lossy().to_string());
-    let old_path = delta.old_file().path().map(|p| p.to_string_lossy().to_string());
-    let path = new_path.clone().or(old_path.clone()).unwrap_or_default();
-    let mut fd = FileDiff {
-        path: path.clone(),
+    describe(&delta, Patch::from_diff(diff, idx)?, with_lines, max_lines)
+}
+
+fn described(path: String, old_path: Option<String>, status: &'static str, modes: (u32, u32)) -> FileDiff {
+    FileDiff {
         old_path: old_path.filter(|o| *o != path),
-        status: status_name(delta.status()),
+        path,
+        status,
         binary: false,
         too_large: false,
         held_back: false,
         additions: 0,
         deletions: 0,
-        old_mode: u32::from(delta.old_file().mode()),
-        new_mode: u32::from(delta.new_file().mode()),
+        old_mode: modes.0,
+        new_mode: modes.1,
         stamp: String::new(),
         hunks: vec![],
-    };
-    let Some(patch) = Patch::from_diff(diff, idx)? else {
+    }
+}
+
+/// A delta's path: the new one, or a deleted file's old one.
+fn path_of(d: &git2::DiffDelta) -> String {
+    d.new_file().path().or(d.old_file().path()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn describe(delta: &git2::DiffDelta, patch: Option<Patch>, with_lines: bool, max_lines: Option<usize>) -> Result<FileDiff> {
+    let old_path = delta.old_file().path().map(|p| p.to_string_lossy().to_string());
+    let fd = described(path_of(delta), old_path, status_name(delta.status()), (delta.old_file().mode().into(), delta.new_file().mode().into()));
+    fill(fd, patch, with_lines, max_lines)
+}
+
+/// Add a patch's line counts and (`with_lines`) its lines.
+fn fill(mut fd: FileDiff, patch: Option<Patch>, with_lines: bool, max_lines: Option<usize>) -> Result<FileDiff> {
+    let Some(patch) = patch else {
         fd.binary = true;
         return Ok(fd);
     };
@@ -296,39 +315,172 @@ pub fn staged_file(repo_path: &str, path: &str, old_path: Option<&str>, s: DiffS
     pick(&d, path, s.max_lines)
 }
 
-/// Diffs that make up a commit: against its first parent (or nothing for a
-/// root commit). For stashes, untracked files from the third parent are added.
-/// A commit's changes against its first parent (a stash also gets its
-/// untracked files). `paths` limits them to those files, which is much
-/// faster in a big tree; empty means every file.
-pub(crate) fn commit_diffs<'a>(repo: &'a Repository, id: &str, s: DiffSettings, paths: &[&str]) -> Result<Vec<Diff<'a>>> {
-    let c = repo.find_commit(oid(id)?)?;
-    let tree = c.tree()?;
-    let parent_tree = if c.parent_count() > 0 { Some(c.parent(0)?.tree()?) } else { None };
-    let opts = || {
-        let mut o = options(s);
-        if !paths.is_empty() {
+/// What differs between two trees, with renames found.
+pub(crate) struct Changes<'r> {
+    repo: &'r Repository,
+    settings: DiffSettings,
+    trees: (Option<git2::Oid>, git2::Oid),
+    diffs: Vec<Diff<'r>>,
+    /// Renames that are still a deleted and a new file in `diffs`.
+    moved: Vec<(Side, Side)>,
+}
+
+impl<'r> Changes<'r> {
+    /// `paths` limits it to those files, which is much faster in a big
+    /// tree; empty means every file.
+    pub fn between(repo: &'r Repository, old: Option<&git2::Tree>, new: &git2::Tree, settings: DiffSettings, paths: &[&str]) -> Result<Self> {
+        let some = |paths: &[&str]| {
+            let mut o = options(settings);
             o.disable_pathspec_match(true);
             for p in paths {
                 o.pathspec(p);
             }
-        }
-        o
-    };
-    let mut d = if paths.is_empty() {
-        diff_trees(repo, parent_tree.as_ref(), &tree, &mut options(s))?
-    } else {
-        repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), Some(&mut opts()))?
-    };
-    find_renames(&mut d)?;
-    let mut out = vec![d];
-    let is_stash = c.parent_count() == 3
-        && c.message().map(|m| m.starts_with("WIP on") || m.starts_with("On ")).unwrap_or(false);
-    if is_stash {
-        let untracked = c.parent(2)?.tree()?;
-        out.push(repo.diff_tree_to_tree(None, Some(&untracked), Some(&mut opts()))?);
+            Ok(repo.diff_tree_to_tree(old, Some(new), Some(&mut o))?)
+        };
+        let mut all = if paths.is_empty() { diff_trees(repo, old, new, &mut options(settings))? } else { some(paths)? };
+        let (gone, added) = renames::sides(&all);
+        let moved = if gone.len() * added.len() <= renames::FEW {
+            find_renames(&mut all)?;
+            vec![]
+        } else {
+            renames::pairs(gone, added, some)?
+        };
+        Ok(Changes { repo, settings, trees: (old.map(|t| t.id()), new.id()), diffs: vec![all], moved })
     }
-    Ok(out)
+
+    /// A commit's changes against its first parent (or nothing, for a first
+    /// commit). A stash also gets its untracked files, from its third parent.
+    pub fn of_commit(repo: &'r Repository, c: &git2::Commit, settings: DiffSettings, paths: &[&str]) -> Result<Self> {
+        let parent = if c.parent_count() > 0 { Some(c.parent(0)?.tree()?) } else { None };
+        let mut all = Self::between(repo, parent.as_ref(), &c.tree()?, settings, paths)?;
+        let is_stash = c.parent_count() == 3
+            && c.message().map(|m| m.starts_with("WIP on") || m.starts_with("On ")).unwrap_or(false);
+        if is_stash {
+            let mut o = options(settings);
+            if !paths.is_empty() {
+                o.disable_pathspec_match(true);
+                for p in paths {
+                    o.pathspec(p);
+                }
+            }
+            all.diffs.push(repo.diff_tree_to_tree(None, Some(&c.parent(2)?.tree()?), Some(&mut o))?);
+        }
+        Ok(all)
+    }
+
+    /// Every file, without its lines, each path once.
+    pub fn files(&self) -> Result<Vec<FileDiff>> {
+        let was: HashSet<&str> = self.moved.iter().map(|(g, _)| g.path.as_str()).collect();
+        let mut seen: HashSet<String> = self.moved.iter().map(|(_, n)| n.path.clone()).collect();
+        let mut list = vec![];
+        for d in &self.diffs {
+            for i in 0..d.deltas().len() {
+                let delta = d.get_delta(i).expect("delta index in range");
+                let (path, status) = (path_of(&delta), delta.status());
+                if (status == Delta::Deleted && was.contains(path.as_str())) || !seen.insert(path) {
+                    continue;
+                }
+                list.push((d, i));
+            }
+        }
+        let mut out = if list.len() + self.moved.len() > MANY_FILES && self.diffs.len() == 1 {
+            self.many(&list)?
+        } else {
+            let mut out = list.into_iter().map(|(d, i)| file_diff(d, i, false, None)).collect::<Result<Vec<_>>>()?;
+            for (g, n) in &self.moved {
+                out.push(renamed(self.repo, g, n, self.settings, false, None)?);
+            }
+            out
+        };
+        if !self.moved.is_empty() {
+            out.sort_by(|a, b| a.path.cmp(&b.path));
+        }
+        Ok(out)
+    }
+
+    /// The same for a lot of files, on several threads: counting the lines
+    /// of thousands takes a while.
+    fn many(&self, list: &[(&Diff, usize)]) -> Result<Vec<FileDiff>> {
+        enum One {
+            At(String),
+            Renamed(Side, Side),
+        }
+        let side = |f: git2::DiffFile, path: String| Side { path, id: f.id(), mode: f.mode().into() };
+        let old_path = |d: &git2::DiffDelta| d.old_file().path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let one = |(d, i): &(&Diff, usize)| {
+            let d = d.get_delta(*i).expect("delta index in range");
+            match d.status() {
+                Delta::Renamed => One::Renamed(side(d.old_file(), old_path(&d)), side(d.new_file(), path_of(&d))),
+                _ => One::At(path_of(&d)),
+            }
+        };
+        let moved = self.moved.iter().map(|(g, n)| One::Renamed(g.clone(), n.clone()));
+        let items: Vec<One> = list.iter().map(one).chain(moved).collect();
+        let (old, new) = self.trees;
+        let s = self.settings;
+        let of = |repo: &Repository, items: &[One]| -> Result<Vec<Option<FileDiff>>> {
+            let old = old.map(|t| repo.find_tree(t)).transpose()?;
+            let mut o = options(s);
+            o.disable_pathspec_match(true);
+            let mut any = false;
+            for i in items {
+                if let One::At(p) = i {
+                    o.pathspec(p);
+                    any = true;
+                }
+            }
+            let mut at = HashMap::new();
+            if any {
+                let d = repo.diff_tree_to_tree(old.as_ref(), Some(&repo.find_tree(new)?), Some(&mut o))?;
+                for i in 0..d.deltas().len() {
+                    let f = file_diff(&d, i, false, None)?;
+                    at.entry(f.path.clone()).or_insert(f);
+                }
+            }
+            let one = |i: &One| match i {
+                One::At(p) => Ok(at.remove(p)),
+                One::Renamed(g, n) => renamed(repo, g, n, s, false, None).map(Some),
+            };
+            items.iter().map(one).collect()
+        };
+        let path = self.repo.path().to_string_lossy();
+        let out = super::spread::spread(&path, &items, 100, |repo, blocks| blocks.map(|(n, items)| Ok((n, of(repo, items)?))).collect())?;
+        // (Not found again by its path, where that isn't UTF-8: looked at here.)
+        let here = |(i, f): (usize, Option<FileDiff>)| f.map_or_else(|| file_diff(list[i].0, list[i].1, false, None), Ok);
+        out.into_iter().flatten().enumerate().map(here).collect()
+    }
+
+    /// What `path` was called before, if it was renamed.
+    pub fn old_name(&self, path: &str) -> Option<String> {
+        let moved = self.moved.iter().find(|(_, n)| n.path == path).map(|(g, _)| g.path.clone());
+        moved.or_else(|| {
+            let mut renamed = self.diffs.iter().flat_map(|d| d.deltas()).filter(|d| d.status() == Delta::Renamed);
+            renamed.find_map(|d| (path_of(&d) == path).then(|| d.old_file().path().map(|p| p.to_string_lossy().into_owned())).flatten())
+        })
+    }
+
+    /// One file, with its lines.
+    pub fn file(&self, path: &str, max_lines: Option<usize>) -> Result<Option<FileDiff>> {
+        if let Some((g, n)) = self.moved.iter().find(|(_, n)| n.path == path) {
+            return Ok(Some(renamed(self.repo, g, n, self.settings, true, max_lines)?));
+        }
+        for d in &self.diffs {
+            if let Some(f) = pick(d, path, max_lines)? {
+                return Ok(Some(f));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// More files than this are compared on several threads.
+const MANY_FILES: usize = 300;
+
+fn renamed(repo: &Repository, was: &Side, is: &Side, s: DiffSettings, with_lines: bool, max_lines: Option<usize>) -> Result<FileDiff> {
+    let fd = described(is.path.clone(), Some(was.path.clone()), "renamed", (was.mode, is.mode));
+    let (a, b) = (repo.find_blob(was.id)?, repo.find_blob(is.id)?);
+    let patch = Patch::from_blobs(&a, Some(Path::new(&was.path)), &b, Some(Path::new(&is.path)), Some(&mut options(s)))?;
+    fill(fd, Some(patch), with_lines, max_lines)
 }
 
 /// Compare two trees, like `diff_tree_to_tree`, but quickly in a big
@@ -351,71 +503,78 @@ pub(crate) fn diff_trees<'a>(repo: &'a Repository, old: Option<&git2::Tree>, new
 /// `limit` (or a name isn't UTF-8): then comparing everything is as quick.
 pub(crate) fn changed_paths(repo: &Repository, old: Option<&git2::Tree>, new: &git2::Tree, limit: usize) -> Result<Option<Vec<String>>> {
     let mut out = vec![];
-    Ok(walk_changed(repo, old, Some(new), "", &mut out, limit)?.then_some(out))
+    let all = walk_changed(repo, old, Some(new), b"", &mut |path, _, _| {
+        let Ok(path) = std::str::from_utf8(path) else { return false };
+        out.push(path.to_string());
+        out.len() <= limit
+    })?;
+    Ok(all.then_some(out))
 }
 
-fn walk_changed(repo: &Repository, old: Option<&git2::Tree>, new: Option<&git2::Tree>, prefix: &str, out: &mut Vec<String>, limit: usize) -> Result<bool> {
-    type Entry = (git2::Oid, i32);
-    let mut names: std::collections::BTreeMap<Vec<u8>, (Option<Entry>, Option<Entry>)> = Default::default();
-    for e in old.into_iter().flat_map(|t| t.iter()) {
-        names.entry(e.name_bytes().to_vec()).or_default().0 = Some((e.id(), e.filemode()));
-    }
-    for e in new.into_iter().flat_map(|t| t.iter()) {
-        names.entry(e.name_bytes().to_vec()).or_default().1 = Some((e.id(), e.filemode()));
-    }
+/// What `walk_changed` calls for each file.
+type EachFile<'a> = dyn FnMut(&[u8], Option<git2::Oid>, Option<git2::Oid>) -> bool + 'a;
+
+/// Go through the files that differ between two trees: their path, and what
+/// they were and are (None: not there). Folders that are the same aren't
+/// looked into. Stops, with false, when `each` gives false.
+pub(crate) fn walk_changed(
+    repo: &Repository,
+    old: Option<&git2::Tree>,
+    new: Option<&git2::Tree>,
+    prefix: &[u8],
+    each: &mut EachFile,
+) -> Result<bool> {
     const TREE: i32 = 0o040000;
-    for (name, (o, n)) in names {
-        if o == n {
-            continue;
+    use std::cmp::Ordering::{self, *};
+    // Both are in git's order: by name, a folder's as if it ended in "/".
+    let order = |a: &git2::TreeEntry, b: &git2::TreeEntry| -> Ordering {
+        let (x, y) = (a.name_bytes(), b.name_bytes());
+        let n = x.len().min(y.len());
+        let next = |name: &[u8], e: &git2::TreeEntry| name.get(n).copied().unwrap_or(if e.filemode() == TREE { b'/' } else { 0 });
+        x[..n].cmp(&y[..n]).then_with(|| next(x, a).cmp(&next(y, b)))
+    };
+    let mut olds = old.into_iter().flat_map(|t| t.iter()).peekable();
+    let mut news = new.into_iter().flat_map(|t| t.iter()).peekable();
+    loop {
+        let (o, n) = match (olds.peek(), news.peek()) {
+            (None, None) => return Ok(true),
+            (Some(_), None) => (olds.next(), None),
+            (None, Some(_)) => (None, news.next()),
+            (Some(a), Some(b)) => match order(a, b) {
+                Less => (olds.next(), None),
+                Greater => (None, news.next()),
+                Equal => (olds.next(), news.next()),
+            },
+        };
+        if let (Some(a), Some(b)) = (&o, &n) {
+            if a.id() == b.id() && a.filemode() == b.filemode() {
+                continue;
+            }
         }
-        let Ok(name) = String::from_utf8(name) else { return Ok(false) };
-        let path = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
-        let tree_of = |e: Option<Entry>| e.filter(|(_, m)| *m == TREE).map(|(id, _)| repo.find_tree(id)).transpose();
-        let (ot, nt) = (tree_of(o)?, tree_of(n)?);
-        if (ot.is_some() || nt.is_some()) && !walk_changed(repo, ot.as_ref(), nt.as_ref(), &path, out, limit)? {
+        let Some(e) = o.as_ref().or(n.as_ref()) else { continue };
+        let mut path = prefix.to_vec();
+        if !path.is_empty() {
+            path.push(b'/');
+        }
+        path.extend_from_slice(e.name_bytes());
+        let on = if e.filemode() == TREE {
+            let tree = |e: &Option<git2::TreeEntry>| e.as_ref().map(|e| repo.find_tree(e.id())).transpose();
+            walk_changed(repo, tree(&o)?.as_ref(), tree(&n)?.as_ref(), &path, each)?
+        } else {
+            each(&path, o.map(|e| e.id()), n.map(|e| e.id()))
+        };
+        if !on {
             return Ok(false);
         }
-        // A file on either side (also where a folder replaced a file).
-        if o.is_some_and(|(_, m)| m != TREE) || n.is_some_and(|(_, m)| m != TREE) {
-            out.push(path);
-            if out.len() > limit {
-                return Ok(false);
-            }
-        }
     }
-    Ok(true)
-}
-
-/// Summaries (no lines) of every file in `diffs`, each path once.
-pub(crate) fn summaries(diffs: &[Diff]) -> Result<Vec<FileDiff>> {
-    let mut out = vec![];
-    let mut seen = std::collections::HashSet::new();
-    for d in diffs {
-        for i in 0..d.deltas().len() {
-            let f = file_diff(d, i, false, None)?;
-            if seen.insert(f.path.clone()) {
-                out.push(f);
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// The first of `diffs` to have `path`, with its lines.
-pub(crate) fn pick_in(diffs: &[Diff], path: &str, max_lines: Option<usize>) -> Result<Option<FileDiff>> {
-    for d in diffs {
-        if let Some(f) = pick(d, path, max_lines)? {
-            return Ok(Some(f));
-        }
-    }
-    Ok(None)
 }
 
 /// Summaries (no lines) of every file changed by a commit.
 pub fn commit_files(repo_path: &str, id: &str) -> Result<Vec<FileDiff>> {
     let repo = super::open_for_reading(repo_path)?;
-    let diffs = commit_diffs(&repo, id, DiffSettings::default(), &[])?;
-    summaries(&diffs)
+    let c = repo.find_commit(oid(id)?)?;
+    let changes = Changes::of_commit(&repo, &c, DiffSettings::default(), &[])?;
+    changes.files()
 }
 
 /// One file's changes in a commit. `listed`: `path` and `old_path` come
@@ -433,8 +592,9 @@ pub fn commit_file_listed(repo_path: &str, id: &str, path: &str, old_path: Optio
         paths.push(path);
         paths.extend(old_path);
     }
-    let diffs = commit_diffs(&repo, id, s, &paths)?;
-    pick_in(&diffs, path, s.max_lines)
+    let c = repo.find_commit(oid(id)?)?;
+    let changes = Changes::of_commit(&repo, &c, s, &paths)?;
+    changes.file(path, s.max_lines)
 }
 
 /// Content of a file at a revision (or the working tree when `rev` is None),
@@ -533,8 +693,8 @@ mod tests {
         let repo = Repository::open(d).unwrap();
         let head = repo.head().unwrap().target().unwrap().to_string();
         let mut want = whole(&repo, &head);
-        let diffs = commit_diffs(&repo, &head, DiffSettings::default(), &[]).unwrap();
-        let mut got = list(&diffs[0]);
+        let of = |id: &str| Changes::of_commit(&repo, &repo.find_commit(oid(id).unwrap()).unwrap(), DiffSettings::default(), &[]).unwrap();
+        let mut got = list(&of(&head).diffs[0]);
         want.sort();
         got.sort();
         assert_eq!(got, want);
@@ -544,7 +704,7 @@ mod tests {
         // The first commit (no parent) too.
         let first = repo.find_commit(oid(&head).unwrap()).unwrap().parent_id(0).unwrap().to_string();
         let mut want = whole(&repo, &first);
-        let mut got = list(&commit_diffs(&repo, &first, DiffSettings::default(), &[]).unwrap()[0]);
+        let mut got = list(&of(&first).diffs[0]);
         want.sort();
         got.sort();
         assert_eq!(got, want);
@@ -553,5 +713,83 @@ mod tests {
         // Past the limit, it gives up (and everything is compared instead).
         let c = repo.find_commit(oid(&first).unwrap()).unwrap();
         assert!(changed_paths(&repo, None, &c.tree().unwrap(), 10).unwrap().is_none());
+    }
+
+    /// With many files renames are found another way (see renames.rs): the
+    /// result is git's, and a file's entry is what libgit2 makes of it.
+    #[test]
+    fn many_moved_files_are_paired_as_git_does() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        git(d, &["init", "-q"]);
+        let text = |i: usize| (0..30).map(|l| format!("file {i} line {l} {}\n", i * l)).collect::<String>();
+        for i in 0..700 {
+            write(d, &format!("old/m{}/f{i}.txt", i % 20), &text(i));
+        }
+        for i in 0..4 {
+            write(d, &format!("old/m{i}/same.txt"), "all alike\n");
+        }
+        write(d, "old/pic.bin", "\0\u{1}\u{2}binary\0");
+        write(d, "old/gone.txt", "only ever here\n");
+        write(d, "stays.txt", "stays\n");
+        git(d, &["add", "-A"]);
+        git(d, &["commit", "-qm", "base"]);
+        git(d, &["mv", "old", "new"]);
+        for i in 0..350 {
+            write(d, &format!("new/m{}/f{i}.txt", i % 20), &text(i).replace("line 7 ", "line seven "));
+        }
+        // Another name and other contents, too.
+        git(d, &["mv", "new/m1/f1.txt", "new/m1/first.txt"]);
+        git(d, &["rm", "-qf", "new/gone.txt"]);
+        write(d, "stays.txt", "stays, changed\n");
+        write(d, "new/fresh.txt", "nothing like it\n");
+        git(d, &["add", "-A"]);
+        git(d, &["update-index", "--chmod=+x", "new/m0/f600.txt"]);
+
+        let of_git = |args: &[&str]| {
+            let out = std::process::Command::new("git").args(args).current_dir(d).output().unwrap();
+            let text = String::from_utf8(out.stdout).unwrap();
+            let mut l: Vec<(String, String)> = text
+                .lines()
+                .map(|l| {
+                    let f: Vec<&str> = l.split('\t').collect();
+                    (f[f.len() - 1].to_string(), if f.len() == 3 { f[1].to_string() } else { String::new() })
+                })
+                .collect();
+            l.sort();
+            l
+        };
+        // Staged.
+        let want = of_git(&["diff", "--cached", "--name-status", "-M"]);
+        assert_eq!(want.iter().filter(|(_, old)| !old.is_empty()).count(), 705);
+        let path = d.to_str().unwrap();
+        let st = super::super::status::status(path).unwrap();
+        let got: Vec<_> = st.staged.iter().map(|f| (f.path.clone(), f.old_path.clone().unwrap_or_default())).collect();
+        assert_eq!(got, want);
+
+        // And committed.
+        git(d, &["commit", "-qm", "moved"]);
+        let repo = Repository::open(d).unwrap();
+        let c = repo.head().unwrap().peel_to_commit().unwrap();
+        let all = Changes::of_commit(&repo, &c, DiffSettings::default(), &[]).unwrap();
+        assert!(!all.moved.is_empty());
+        let files = all.files().unwrap();
+        let got: Vec<_> = files.iter().map(|f| (f.path.clone(), f.old_path.clone().unwrap_or_default())).collect();
+        assert_eq!(got, want);
+        assert!(files.len() > MANY_FILES);
+        // Each as when compared by itself: the same, edited, binary, with
+        // another mode, changed in place, new and deleted.
+        for p in ["new/m0/f600.txt", "new/m19/f699.txt", "new/m1/first.txt", "new/m2/f2.txt", "new/m3/same.txt", "new/pic.bin", "stays.txt", "new/fresh.txt", "old/gone.txt"] {
+            let f = files.iter().find(|f| f.path == p).unwrap();
+            let mut paths = vec![p];
+            paths.extend(f.old_path.as_deref());
+            let alone = Changes::of_commit(&repo, &c, DiffSettings::default(), &paths).unwrap();
+            assert!(alone.moved.is_empty());
+            let json = |f: &FileDiff| serde_json::to_string(f).unwrap();
+            assert_eq!(json(f), json(alone.files().unwrap().iter().find(|f| f.path == p).unwrap()), "{p}");
+            assert_eq!(json(&all.file(p, None).unwrap().unwrap()), json(&alone.file(p, None).unwrap().unwrap()), "{p}");
+        }
+        assert_eq!(all.old_name("new/m1/first.txt").as_deref(), Some("old/m1/f1.txt"));
+        assert_eq!(all.old_name("new/fresh.txt"), None);
     }
 }

@@ -1796,6 +1796,68 @@ fn bisect_finds_the_first_bad_commit() {
 }
 
 #[test]
+fn searches_find_what_git_finds() {
+    let r = Repo::new();
+    r.git(&["config", "core.ignorecase", "false"]);
+    for i in 0..3 {
+        r.write(&format!("Src/Lib/f{i}.ts"), &format!("import x{i}\nneedle\n"));
+    }
+    r.commit_all("add three");
+    r.write("Src/Lib/f0.ts", "import x0\nneedle needle\n");
+    r.write("docs/a.md", "needle in the docs\n");
+    r.commit_all("one more");
+    r.git(&["mv", "Src/Lib", "Src/Parts"]);
+    r.commit_all("only move them");
+    r.git(&["checkout", "-qb", "topic"]);
+    r.write("Src/Parts/f1.ts", "import x1\n");
+    r.commit_all("take one out");
+    r.git(&["checkout", "-q", "main"]);
+    r.write("docs/b.md", "b\n");
+    r.commit_all("docs");
+    r.git(&["merge", "-q", "--no-ff", "topic", "-m", "merge it"]);
+    let find = |contains: &str, path: &str| -> Vec<String> {
+        let some = |t: &str| (!t.is_empty()).then(|| t.to_string());
+        let f = git::log::LogFilter { contains: some(contains), path: some(path), ..Default::default() };
+        git::log::search(&r.path, "all", &f, 100).unwrap().rows.into_iter().map(|c| c.summary).collect()
+    };
+    // As `git log -S needle`: not the merge, nor where files only moved.
+    assert_eq!(find("needle", ""), ["take one out", "one more", "add three"]);
+    assert_eq!(find("needle", "docs"), ["one more"]);
+    assert_eq!(find("needle", "*.md"), ["one more"]);
+    assert!(find("no such text", "").is_empty());
+    // By path: folders, patterns, and the merge where it brings a change.
+    assert_eq!(find("", "docs"), ["docs", "one more"]);
+    assert_eq!(find("", "Src/Parts"), ["merge it", "take one out", "only move them"]);
+    assert_eq!(find("", "Src/*/f1.ts"), ["merge it", "take one out", "only move them", "add three"]);
+    assert!(find("", "src/parts").is_empty());
+    // Where upper and lower case are the same (Windows, macOS).
+    r.git(&["config", "core.ignorecase", "true"]);
+    assert_eq!(find("", "src/parts"), ["merge it", "take one out", "only move them"]);
+    assert_eq!(find("", "src/*/F1.ts"), ["merge it", "take one out", "only move them", "add three"]);
+    // (Not there any more, so not known by its real name.)
+    assert_eq!(find("", "src/lib/f1.ts"), ["only move them", "add three"]);
+}
+
+#[test]
+fn text_is_found_in_files_of_any_language() {
+    let r = Repo::new();
+    r.write("plain.txt", "Kelvin and Strasse\nkelvin\n");
+    r.write("accents.txt", "déjà vu\nKELVIN é\n…kelvin after dots\n");
+    r.write("bg.txt", "Здравей, свят\nпак ЗДРАВЕЙ и здравей\n");
+    r.commit_all("one");
+    let lines = |q: &str, case: bool| -> Vec<String> {
+        let g = git::insight::grep(&r.path, "HEAD", q, case, false, 100).unwrap();
+        g.matches.iter().map(|m| format!("{}:{}:{:?}", m.path, m.line, m.ranges)).collect()
+    };
+    assert_eq!(lines("kelvin", false), ["accents.txt:2:[[0, 6]]", "accents.txt:3:[[1, 7]]", "plain.txt:1:[[0, 6]]", "plain.txt:2:[[0, 6]]"]);
+    assert_eq!(lines("kelvin", true), ["accents.txt:3:[[1, 7]]", "plain.txt:2:[[0, 6]]"]);
+    assert_eq!(lines("strasse", false), ["plain.txt:1:[[11, 18]]"]);
+    assert_eq!(lines("DÉJÀ", false), ["accents.txt:1:[[0, 4]]"]);
+    assert_eq!(lines("здравей", false), ["bg.txt:1:[[0, 7]]", "bg.txt:2:[[4, 11], [14, 21]]"]);
+    assert_eq!(lines("ЗДРАВЕЙ", true), ["bg.txt:2:[[4, 11]]"]);
+}
+
+#[test]
 fn lfs_files_are_staged_as_pointers_and_checked_out() {
     if !git::lfs::installed() {
         eprintln!("git-lfs isn't installed; skipping");

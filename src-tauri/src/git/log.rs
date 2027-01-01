@@ -1,7 +1,7 @@
 //! Commit history with a lane-based graph, commit details and file history.
 
 use super::{oid, open, short, Result};
-use git2::{DiffFindOptions, Oid, Repository};
+use git2::{Oid, Repository};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -230,7 +230,8 @@ impl<'a> Lanes<'a> {
 pub struct DateWalk<'r> {
     repo: &'r Repository,
     heap: std::collections::BinaryHeap<(i64, std::cmp::Reverse<u64>, Oid)>,
-    seen: std::collections::HashSet<Oid>,
+    /// The commits come across so far, with their trees (None: not there).
+    seen: HashMap<Oid, Option<Oid>>,
     seq: u64,
 }
 
@@ -242,7 +243,7 @@ impl<'r> DateWalk<'r> {
     /// Start from a commit (or anything that peels to one; others are ignored).
     pub fn push(&mut self, id: Oid) {
         let Ok(c) = self.repo.find_object(id, None).and_then(|o| o.peel_to_commit()) else { return };
-        if self.seen.insert(c.id()) {
+        if self.seen.insert(c.id(), Some(c.tree_id())).is_none() {
             self.seq += 1;
             self.heap.push((c.time().seconds(), std::cmp::Reverse(self.seq), c.id()));
         }
@@ -253,7 +254,7 @@ impl<'r> DateWalk<'r> {
     /// later than its own date, with a week of slack for clocks that
     /// disagree.
     pub fn reaches(&mut self, id: Oid, time: i64) -> bool {
-        while !self.seen.contains(&id) {
+        while !self.seen.contains_key(&id) {
             if !self.heap.peek().is_some_and(|(at, ..)| *at >= time.saturating_sub(7 * 86400)) {
                 return false;
             }
@@ -297,8 +298,10 @@ impl<'r> Iterator for DateWalk<'r> {
             Err(e) => return Some(Err(e.into())),
         };
         for p in c.parent_ids() {
-            if self.seen.insert(p) {
-                if let Ok(pc) = self.repo.find_commit(p) {
+            if !self.seen.contains_key(&p) {
+                let pc = self.repo.find_commit(p).ok();
+                self.seen.insert(p, pc.as_ref().map(|c| c.tree_id()));
+                if let Some(pc) = pc {
                     self.seq += 1;
                     self.heap.push((pc.time().seconds(), std::cmp::Reverse(self.seq), p));
                 }
@@ -641,8 +644,7 @@ fn info_of(c: &git2::Commit, files: Vec<super::diff::FileDiff>) -> CommitInfo {
 pub fn commit_info(repo_path: &str, id: &str) -> Result<CommitInfo> {
     let repo = super::open_for_reading(repo_path)?;
     let c = repo.find_commit(oid(id)?)?;
-    let diffs = super::diff::commit_diffs(&repo, id, Default::default(), &[])?;
-    let files = super::diff::summaries(&diffs)?;
+    let files = super::diff::Changes::of_commit(&repo, &c, Default::default(), &[])?.files()?;
     Ok(info_of(&c, files))
 }
 
@@ -672,14 +674,14 @@ pub struct CommitView {
 pub fn commit_view(repo_path: &str, id: &str, want: Option<&str>, s: super::diff::DiffSettings) -> Result<CommitView> {
     let repo = super::open_for_reading(repo_path)?;
     let c = repo.find_commit(oid(id)?)?;
-    let diffs = super::diff::commit_diffs(&repo, id, Default::default(), &[])?;
-    let files = super::diff::summaries(&diffs)?;
+    let changes = super::diff::Changes::of_commit(&repo, &c, Default::default(), &[])?;
+    let files = changes.files()?;
     let shown = want.and_then(|w| files.iter().find(|f| f.path == w)).or(files.first());
     let diff = match shown {
         None => None,
         // The file list is compared with the default settings; other
         // settings (context, whitespace) need the file compared again.
-        Some(f) if s.context.is_none() && !s.ignore_whitespace.unwrap_or(false) => super::diff::pick_in(&diffs, &f.path, s.max_lines)?,
+        Some(f) if s.context.is_none() && !s.ignore_whitespace.unwrap_or(false) => changes.file(&f.path, s.max_lines)?,
         Some(f) => super::diff::commit_file_listed(repo_path, id, &f.path, f.old_path.as_deref(), true, s)?,
     };
     Ok(CommitView { info: info_of(&c, files), diff })
@@ -699,10 +701,6 @@ pub fn file_history(repo_path: &str, path: &str, limit: usize) -> Result<Vec<Fil
     let Ok(head) = repo.head().and_then(|h| h.peel_to_commit()) else {
         return Ok(vec![]);
     };
-    // By date, as it comes (see DateWalk). Each commit still comes after
-    // its children: it's only reached through them.
-    let mut walk = DateWalk::new(&repo);
-    walk.push(head.id());
     let labels = ref_labels(&repo)?;
     // Every name the file has had, newest first, worked out meanwhile on
     // another thread. All are known before any is used: a branch from
@@ -712,21 +710,20 @@ pub fn file_history(repo_path: &str, path: &str, limit: usize) -> Result<Vec<Fil
     let mut names: Option<Vec<String>> = None;
     let mut trails: Vec<PathTrail> = vec![];
     let mut out = vec![];
-    let mut chunk = 2048;
-    loop {
-        let ids: Vec<Oid> = walk
-            .by_ref()
-            .take(chunk)
-            .map(|c| c.map(|c| c.id()))
-            .collect::<Result<_>>()?;
-        if ids.is_empty() {
-            break;
-        }
-        chunk = LOOKUP_BATCH;
+    // By date, as it comes (see DateWalk). Each commit still comes after
+    // its children: it's only reached through them.
+    let start = head.id();
+    let steps = Steps::start(repo_path, move |walk| {
+        walk.push(start);
+        Ok(())
+    });
+    for steps in steps {
+        let steps = steps?;
         // The path's ids in each commit and its parents, a batch at a time
         // on several threads (reading trees is most of the work).
-        let batch = lookups(repo_path, &ids, path, false)?;
-        for (&id, mut look) in ids.iter().zip(batch) {
+        let batch = lookups(repo_path, &steps, path, false)?;
+        for (step, mut look) in steps.iter().zip(batch) {
+            let id = step.id;
             let mut name = 0;
             // Not there by its name now: by an older one?
             if look.entry.is_none() {
@@ -739,7 +736,7 @@ pub fn file_history(repo_path: &str, path: &str, limit: usize) -> Result<Vec<Fil
                     }
                 };
                 for (i, trail) in trails.iter_mut().enumerate().take(names.len()).skip(1) {
-                    let l = lookup(&repo, trail, id, false)?;
+                    let l = lookup(trail, step, false)?;
                     if l.entry.is_some() {
                         (look, name) = (l, i);
                         break;
@@ -903,26 +900,8 @@ fn name_chain(
 /// The path `path` had in the first parent, if this commit renamed it there.
 fn renamed_from(repo: &Repository, c: &git2::Commit, path: &str) -> Result<Option<String>> {
     let Ok(p) = c.parent(0) else { return Ok(None) };
-    let mut d = super::diff::diff_trees(
-        repo,
-        Some(&p.tree()?),
-        &c.tree()?,
-        &mut git2::DiffOptions::new(),
-    )?;
-    let mut f = DiffFindOptions::new();
-    f.renames(true);
-    d.find_similar(Some(&mut f))?;
-    Ok(d.deltas().find_map(|delta| {
-        let np = delta.new_file().path()?.to_string_lossy().to_string();
-        (delta.status() == git2::Delta::Renamed && np == path)
-            .then(|| {
-                delta
-                    .old_file()
-                    .path()
-                    .map(|p| p.to_string_lossy().to_string())
-            })
-            .flatten()
-    }))
+    let changes = super::diff::Changes::between(repo, Some(&p.tree()?), &c.tree()?, Default::default(), &[])?;
+    Ok(changes.old_name(path))
 }
 
 /// A path's id in a commit (None: not there) and in each of its parents.
@@ -934,15 +913,87 @@ struct Lookup {
 
 const LOOKUP_BATCH: usize = 8192;
 
+/// A commit in a walk, with what looking a path up in it takes: its tree and
+/// its parents' (None: not there, as past the end of a shallow clone).
+struct Step {
+    id: Oid,
+    tree: Oid,
+    parents: Vec<Option<Oid>>,
+}
+
+/// Commits by date, in batches (a small one first), read on a thread of its
+/// own: the next ones come in while these are being looked into.
+struct Steps {
+    over: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: std::sync::mpsc::Receiver<Result<Vec<Step>>>,
+}
+
+impl Steps {
+    fn start(repo_path: &str, from: impl FnOnce(&mut DateWalk) -> Result<()> + Send + 'static) -> Self {
+        let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let (path, stop) = (repo_path.to_string(), over.clone());
+        std::thread::spawn(move || {
+            if let Err(e) = Self::walk(&path, from, &stop, &tx) {
+                let _ = tx.send(Err(e));
+            }
+        });
+        Steps { over, rx }
+    }
+
+    fn walk(
+        repo_path: &str,
+        from: impl FnOnce(&mut DateWalk) -> Result<()>,
+        stop: &std::sync::atomic::AtomicBool,
+        tx: &std::sync::mpsc::SyncSender<Result<Vec<Step>>>,
+    ) -> Result<()> {
+        let repo = super::open_for_reading(repo_path)?;
+        let mut walk = DateWalk::new(&repo);
+        from(&mut walk)?;
+        let mut size = 2048;
+        loop {
+            let mut batch = Vec::with_capacity(size);
+            while batch.len() < size {
+                if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Ok(());
+                }
+                let Some(c) = walk.next() else { break };
+                let c = c?;
+                let parents = c.parent_ids().map(|p| walk.seen.get(&p).copied().flatten()).collect();
+                batch.push(Step { id: c.id(), tree: c.tree_id(), parents });
+            }
+            if batch.is_empty() || tx.send(Ok(batch)).is_err() {
+                return Ok(());
+            }
+            size = LOOKUP_BATCH;
+        }
+    }
+}
+
+impl Iterator for Steps {
+    type Item = Result<Vec<Step>>;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.rx.recv().ok()
+    }
+}
+
+impl Drop for Steps {
+    fn drop(&mut self) {
+        self.over.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// `always`: look in the parents even where the path isn't in the commit
 /// (to see deletions); else they're skipped there.
-fn lookup(repo: &Repository, trail: &mut PathTrail, id: Oid, always: bool) -> Result<Lookup> {
-    let c = repo.find_commit(id)?;
-    let entry = trail.id_in(c.tree_id())?;
+fn lookup(trail: &mut PathTrail, step: &Step, always: bool) -> Result<Lookup> {
+    let entry = trail.id_in(step.tree)?;
     let mut parents = vec![];
     if always || entry.is_some() {
-        for p in c.parent_ids() {
-            parents.push(trail.id_in(repo.find_commit(p)?.tree_id())?);
+        for tree in &step.parents {
+            parents.push(match tree {
+                Some(t) => trail.id_in(*t)?,
+                None => None,
+            });
             // Same as the first parent: the others don't matter.
             if parents[0] == entry {
                 break;
@@ -954,25 +1005,12 @@ fn lookup(repo: &Repository, trail: &mut PathTrail, id: Oid, always: bool) -> Re
 
 /// `lookup` for many commits, split over a few threads (each with its own
 /// repository handle) when there are enough to be worth it.
-fn lookups(repo_path: &str, ids: &[Oid], path: &str, always: bool) -> Result<Vec<Lookup>> {
-    let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-    let threads = if ids.len() < 2000 { 1 } else { cpus.clamp(1, 8) };
-    let run = |part: &[Oid]| -> Result<Vec<Lookup>> {
-        let repo = super::open_for_reading(repo_path)?;
-        let mut trail = PathTrail::new(&repo, path);
-        part.iter().map(|&id| lookup(&repo, &mut trail, id, always)).collect()
-    };
-    if threads == 1 {
-        return run(ids);
-    }
-    std::thread::scope(|s| {
-        let parts: Vec<_> = ids.chunks(ids.len().div_ceil(threads)).map(|part| s.spawn(move || run(part))).collect();
-        let mut out = Vec::with_capacity(ids.len());
-        for h in parts {
-            out.extend(h.join().map_err(|_| super::Error::Msg("Reading the history failed.".into()))??);
-        }
-        Ok(out)
-    })
+fn lookups(repo_path: &str, steps: &[Step], path: &str, always: bool) -> Result<Vec<Lookup>> {
+    let out = super::spread::spread(repo_path, steps, 1000, |repo, blocks| {
+        let mut trail = PathTrail::new(repo, path);
+        blocks.map(|(n, steps)| Ok((n, steps.iter().map(|s| lookup(&mut trail, s, always)).collect::<Result<Vec<_>>>()?))).collect()
+    })?;
+    Ok(out.into_iter().flatten().collect())
 }
 
 /// Looks one path up in many trees, as when going through history. Most
@@ -1089,35 +1127,101 @@ fn nonempty(s: &Option<String>) -> Option<&str> {
     s.as_deref().map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// How often `needle` occurs in a blob (0 for binary or missing).
-fn occurrences(repo: &Repository, id: Oid, needle: &[u8]) -> usize {
-    if id.is_zero() {
-        return 0;
+/// `path` with the upper and lower case it has in the latest commit. None when
+/// it isn't there, or could be one of several.
+fn real_case(repo: &Repository, path: &str) -> Option<String> {
+    let mut tree = repo.head().ok()?.peel_to_tree().ok()?;
+    let mut out: Vec<String> = vec![];
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    for (i, part) in parts.iter().enumerate() {
+        let (name, id, folder) = {
+            let mut like = tree.iter().filter(|e| e.name_bytes().eq_ignore_ascii_case(part.as_bytes()));
+            let e = like.next().filter(|_| like.next().is_none())?;
+            (std::str::from_utf8(e.name_bytes()).ok()?.to_string(), e.id(), e.kind() == Some(git2::ObjectType::Tree))
+        };
+        out.push(name);
+        if i + 1 < parts.len() {
+            tree = repo.find_tree(id).ok().filter(|_| folder)?;
+        }
     }
-    let Ok(b) = repo.find_blob(id) else { return 0 };
-    if b.is_binary() {
-        return 0;
+    Some(out.join("/"))
+}
+
+/// Finds commits by what they change.
+struct InChanges<'a> {
+    path: Option<&'a str>,
+    ignore_case: bool,
+    /// Text to look for, and how often it's in the file versions read so
+    /// far: what one commit makes of a file, the next one starts from.
+    needle: Option<memchr::memmem::Finder<'a>>,
+    counts: std::sync::Mutex<HashMap<Oid, usize>>,
+}
+
+impl InChanges<'_> {
+    /// How often the text occurs in a file (0 for binary or missing ones).
+    fn count(&self, repo: &Repository, id: Oid, needle: &memchr::memmem::Finder) -> usize {
+        let counts = || self.counts.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = counts().get(&id) {
+            return *n;
+        }
+        let n = match repo.find_blob(id) {
+            Ok(b) => Some(needle.find_iter(b.content()).count()).filter(|n| *n > 0 && !b.is_binary()).unwrap_or(0),
+            Err(_) => 0,
+        };
+        counts().insert(id, n);
+        n
     }
-    let hay = b.content();
-    if needle.is_empty() || hay.len() < needle.len() {
-        return 0;
+
+    /// Whether a commit changes what matches the path and, in it, how often
+    /// the text occurs.
+    fn has(&self, repo: &Repository, id: Oid) -> Result<bool> {
+        let c = repo.find_commit(id)?;
+        // A merge brings in what other commits changed, and those are found
+        // themselves (as `git log -S` has it).
+        if self.needle.is_some() && c.parent_count() > 1 {
+            return Ok(false);
+        }
+        let tree = c.tree()?;
+        let parent = c.parent(0).ok().map(|p| p.tree()).transpose()?;
+        let flags = if self.ignore_case { git2::PathspecFlags::IGNORE_CASE } else { git2::PathspecFlags::USE_CASE };
+        let within = self.path.map(|p| git2::Pathspec::new([p])).transpose()?;
+        let mut files = vec![];
+        super::diff::walk_changed(repo, parent.as_ref(), Some(&tree), b"", &mut |path, old, new| {
+            if within.as_ref().is_none_or(|w| w.matches_path(std::path::Path::new(&*String::from_utf8_lossy(path)), flags)) {
+                files.push((old, new));
+            }
+            self.needle.is_some() || files.is_empty()
+        })?;
+        let Some(needle) = &self.needle else { return Ok(!files.is_empty()) };
+        // A file that only moved has the text as often as before.
+        let was: std::collections::HashSet<Oid> = files.iter().filter(|f| f.1.is_none()).filter_map(|f| f.0).collect();
+        let is: std::collections::HashSet<Oid> = files.iter().filter(|f| f.0.is_none()).filter_map(|f| f.1).collect();
+        let moved = |id: Oid| was.contains(&id) && is.contains(&id);
+        Ok(files.into_iter().any(|f| match f {
+            (Some(a), Some(b)) => self.count(repo, a, needle) != self.count(repo, b, needle),
+            (Some(id), None) | (None, Some(id)) => !moved(id) && self.count(repo, id, needle) > 0,
+            (None, None) => false,
+        }))
     }
-    hay.windows(needle.len()).filter(|w| *w == needle).count()
 }
 
 pub fn search(repo_path: &str, scope: &str, f: &LogFilter, limit: usize) -> Result<SearchResult> {
     let repo = super::open_for_reading(repo_path)?;
-    // Newest first, read as it goes (see DateWalk): the first matches come
-    // without sorting the whole history first.
-    let mut walk = DateWalk::new(&repo);
-    match scope {
-        "all" => walk.push_all()?,
+    let from = match scope {
+        "all" => None,
         "head" => match repo.head().ok().and_then(|h| h.target()) {
-            Some(id) => walk.push(id),
+            Some(id) => Some(id),
             None => return Ok(SearchResult { rows: vec![], scanned: 0, more: false }),
         },
-        other => walk.push(super::branches::resolve(&repo, other)?),
-    }
+        other => Some(super::branches::resolve(&repo, other)?),
+    };
+    let start = move |walk: &mut DateWalk| {
+        if let Some(id) = from {
+            walk.push(id);
+            return Ok(());
+        }
+        walk.push_all()
+    };
     let text = nonempty(&f.text).map(str::to_lowercase);
     let author = nonempty(&f.author).map(str::to_lowercase);
     let path = nonempty(&f.path).map(|p| p.trim_matches('/').to_string());
@@ -1125,42 +1229,58 @@ pub fn search(repo_path: &str, scope: &str, f: &LogFilter, limit: usize) -> Resu
     let labels = ref_labels(&repo)?;
     // (Not where paths ignore case, as on macOS and Windows: "Src" finds "src" there.)
     let ignore_case = repo.config().and_then(|c| c.get_bool("core.ignorecase")).unwrap_or(false);
-    let plain = path.as_deref().filter(|p| !ignore_case && !p.contains(['*', '?', '[']));
+    // There, a path that's in the latest commit is looked for as it is in it.
+    let path = match path {
+        Some(p) if ignore_case => Some(real_case(&repo, &p).unwrap_or(p)),
+        p => p,
+    };
+    let as_it_is = !ignore_case || path.as_deref().is_some_and(|p| real_case(&repo, p).is_some());
+    let plain = path.as_deref().filter(|p| as_it_is && !p.contains(['*', '?', '[']));
     let mut trail = plain.map(|p| PathTrail::new(&repo, p));
     // Only a path (or changed text) to look for: look it up in every commit,
     // a batch at a time on several threads, as for a file's history.
     let ahead = plain.filter(|_| text.is_none() && author.is_none());
     // Searching inside changes is slow on huge histories; give up after a while.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let out_of_time = || std::time::Instant::now() > deadline;
+    let changes = InChanges { path: path.as_deref(), ignore_case, needle: contains.as_deref().map(memchr::memmem::Finder::new), counts: Default::default() };
     let mut rows = vec![];
     let mut scanned = 0;
     let mut more = false;
-    let mut chunk = 2048;
+    // Newest first, read as it goes (see DateWalk): the first matches come
+    // without sorting the whole history first.
+    let mut steps = ahead.map(|_| Steps::start(repo_path, start));
+    let mut walk = DateWalk::new(&repo);
+    if steps.is_none() {
+        start(&mut walk)?;
+    }
+    let (mut chunk, most) = if contains.is_some() { (256, 4096) } else { (2048, LOOKUP_BATCH) };
     'walk: loop {
-        let ids: Vec<Oid> = walk.by_ref().take(chunk).map(|c| c.map(|c| c.id())).collect::<Result<_>>()?;
+        let (ids, batch) = match (&mut steps, ahead) {
+            (Some(steps), Some(p)) => {
+                let steps = steps.next().transpose()?.unwrap_or_default();
+                let batch = lookups(repo_path, &steps, p, true)?;
+                (steps.iter().map(|s| s.id).collect(), batch)
+            }
+            _ => (walk.by_ref().take(chunk).map(|c| c.map(|c| c.id())).collect::<Result<Vec<Oid>>>()?, vec![]),
+        };
         if ids.is_empty() {
             break;
         }
-        chunk = LOOKUP_BATCH;
-        let batch = match ahead {
-            Some(p) => lookups(repo_path, &ids, p, true)?,
-            None => vec![],
-        };
+        if rows.len() >= limit || out_of_time() {
+            more = true;
+            break;
+        }
+        chunk = (chunk * 4).min(most);
+        // Which could match, by what's quick to see; and whether that
+        // settles it, or what they change has to be read.
+        let mut maybe: Vec<(usize, bool)> = vec![];
+        let mut settled = rows.len();
         for (k, &id) in ids.iter().enumerate() {
-            if rows.len() >= limit || std::time::Instant::now() > deadline {
-                more = true;
-                break 'walk;
+            let changed = batch.get(k).map(|l| l.entry != l.parents.first().copied().flatten());
+            if changed == Some(false) {
+                continue;
             }
-            scanned += 1;
-            let changed = match batch.get(k) {
-                Some(l) => {
-                    if l.entry == l.parents.first().copied().flatten() {
-                        continue;
-                    }
-                    true
-                }
-                None => false,
-            };
             let c = repo.find_commit(id)?;
             let a = c.author();
             let when = a.when().seconds();
@@ -1180,51 +1300,44 @@ pub fn search(repo_path: &str, scope: &str, f: &LogFilter, limit: usize) -> Resu
                     continue;
                 }
             }
-            if path.is_some() || contains.is_some() {
-                // A plain path (no wildcards; a file or a folder) is settled by
-                // comparing its id with the parent's: equal means unchanged,
-                // different means changed. That's all a search by path needs.
-                if changed && contains.is_none() {
-                    push_row(&mut rows, &c, &labels);
-                    continue;
-                }
-                if let Some(t) = trail.as_mut().filter(|_| !changed) {
-                    let mine = t.id_in(c.tree_id())?;
-                    let theirs = match c.parent(0) {
-                        Ok(p) => t.id_in(p.tree_id())?,
-                        Err(_) => None,
-                    };
-                    if mine == theirs {
-                        continue;
-                    }
-                    if contains.is_none() {
-                        push_row(&mut rows, &c, &labels);
-                        continue;
-                    }
-                }
-                let tree = c.tree()?;
-                let parent = c.parent(0).ok().map(|p| p.tree()).transpose()?;
-                let mut opts = git2::DiffOptions::new();
-                if let Some(p) = &path {
-                    opts.pathspec(p);
-                }
-                let diff = if path.is_some() {
-                    repo.diff_tree_to_tree(parent.as_ref(), Some(&tree), Some(&mut opts))?
-                } else {
-                    super::diff::diff_trees(&repo, parent.as_ref(), &tree, &mut opts)?
+            // A plain path (no wildcards; a file or a folder) is settled by
+            // comparing its id with the parent's: equal means unchanged,
+            // different means changed. That's all a search by path needs.
+            if let (None, Some(t)) = (changed, trail.as_mut()) {
+                let mine = t.id_in(c.tree_id())?;
+                let theirs = match c.parent(0) {
+                    Ok(p) => t.id_in(p.tree_id())?,
+                    Err(_) => None,
                 };
-                if diff.deltas().len() == 0 {
+                if mine == theirs {
                     continue;
-                }
-                if let Some(needle) = &contains {
-                    let hit = diff.deltas().any(|d| occurrences(&repo, d.old_file().id(), needle) != occurrences(&repo, d.new_file().id(), needle));
-                    if !hit {
-                        continue;
-                    }
                 }
             }
-            push_row(&mut rows, &c, &labels);
+            let done = contains.is_none() && (path.is_none() || plain.is_some());
+            maybe.push((k, done));
+            settled += done as usize;
+            if settled > limit {
+                break;
+            }
         }
+        let open: Vec<Oid> = maybe.iter().filter(|(_, done)| !done).map(|(k, _)| ids[*k]).collect();
+        let found = super::spread::spread(repo_path, &open, 8, |repo, blocks| {
+            let of = |id: &Oid| if out_of_time() { Ok(None) } else { changes.has(repo, *id).map(Some) };
+            blocks.map(|(n, ids)| Ok((n, ids.iter().map(of).collect::<Result<Vec<_>>>()?))).collect()
+        })?;
+        let mut found = found.into_iter().flatten();
+        for (k, done) in maybe {
+            let hit = if done { Some(true) } else { found.next().flatten() };
+            if rows.len() >= limit || hit.is_none() {
+                more = true;
+                scanned += k;
+                break 'walk;
+            }
+            if hit == Some(true) {
+                push_row(&mut rows, &repo.find_commit(ids[k])?, &labels);
+            }
+        }
+        scanned += ids.len();
     }
     Ok(SearchResult { rows, scanned, more })
 }

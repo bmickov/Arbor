@@ -73,120 +73,134 @@ pub fn grep(repo_path: &str, rev: &str, query: &str, case: bool, regex: bool, li
     if query.is_empty() || super::unborn(&repo) {
         return Ok(GrepResult { matches: vec![], files: 0, more: false });
     }
-    let pattern = if regex { query.to_string() } else { regex_escape(query) };
-    let re = regex_lite::RegexBuilder::new(&pattern)
-        .case_insensitive(!case)
-        .build()
-        .map_err(|e| Error::Msg(format!("That isn't a valid regular expression: {e}")))?;
-    // The same, over a whole file at once: ^ and $ at each line's ends
-    // (CRLF ones too), as when going line by line.
-    let whole = regex_lite::RegexBuilder::new(&pattern)
-        .case_insensitive(!case)
-        .multi_line(true)
-        .crlf(true)
-        .build()
-        .map_err(|e| Error::Msg(format!("That isn't a valid regular expression: {e}")))?;
-    // Plain text: looked for as such.
-    let literal = (!regex).then(|| if case { query.to_string() } else { query.to_ascii_lowercase() });
-    let tree = repo.revparse_single(rev)?.peel_to_tree()?;
-    let mut matches = vec![];
-    let mut files = std::collections::HashSet::new();
-    let mut more = false;
-    let mut failure: Option<git2::Error> = None;
-    tree.walk(TreeWalkMode::PreOrder, |dir, entry| {
-        if matches.len() >= limit {
-            more = true;
-            return TreeWalkResult::Abort;
-        }
-        if entry.kind() != Some(ObjectType::Blob) {
-            return TreeWalkResult::Ok;
-        }
-        let blob = match repo.find_blob(entry.id()) {
-            Ok(b) => b,
-            Err(e) => {
-                failure = Some(e);
-                return TreeWalkResult::Abort;
-            }
-        };
+    let sought = Sought::new(query, case, regex)?;
+    let look = |repo: &git2::Repository, path: &str, id: git2::Oid| -> Result<Vec<Match>> {
+        let blob = repo.find_blob(id)?;
         if blob.is_binary() || blob.size() > 4 * 1024 * 1024 {
-            return TreeWalkResult::Ok;
+            return Ok(vec![]);
         }
-        let Ok(text) = std::str::from_utf8(blob.content()) else { return TreeWalkResult::Ok };
+        let Ok(text) = std::str::from_utf8(blob.content()) else { return Ok(vec![]) };
         // Most files don't have it at all: say so in one pass over the whole
         // file before going line by line.
-        let maybe = match &literal {
-            Some(q) if case => text.contains(q.as_str()),
-            // Ignoring case beyond ASCII is the regex's business (some
-            // letters fold to others).
-            Some(q) if q.is_ascii() && text.is_ascii() => contains_ignoring_ascii_case(text.as_bytes(), q.as_bytes()),
-            _ => whole.is_match(text),
-        };
-        if !maybe {
-            return TreeWalkResult::Ok;
-        }
-        let path = format!("{dir}{}", String::from_utf8_lossy(entry.name_bytes()));
-        for (i, line) in text.lines().enumerate() {
-            let found: Vec<[usize; 2]> = re
-                .find_iter(line)
-                .filter(|m| m.end() > m.start())
-                .map(|m| [line[..m.start()].chars().count(), line[..m.end()].chars().count()])
-                .collect();
-            if found.is_empty() {
-                continue;
-            }
-            files.insert(path.clone());
-            // Very long lines (minified files) are trimmed around the first match.
-            let (shown, ranges) = if line.chars().count() > 400 {
-                let start = found[0][0].saturating_sub(60);
-                let s: String = line.chars().skip(start).take(300).collect();
-                let r = found.iter().filter(|r| r[0] >= start && r[1] <= start + 300).map(|r| [r[0] - start, r[1] - start]).collect();
-                (format!("…{s}…"), r)
-            } else {
-                (line.to_string(), found)
-            };
-            let ranges = if shown.starts_with('…') { ranges.into_iter().map(|r: [usize; 2]| [r[0] + 1, r[1] + 1]).collect() } else { ranges };
-            matches.push(Match { path: path.clone(), line: i + 1, text: shown, ranges });
-            if matches.len() >= limit {
-                more = true;
-                return TreeWalkResult::Abort;
-            }
+        Ok(if sought.is_in(text) { matches_in(&sought, path, text, limit) } else { vec![] })
+    };
+
+    let mut entries = vec![];
+    repo.revparse_single(rev)?.peel_to_tree()?.walk(TreeWalkMode::PreOrder, |dir, entry| {
+        if entry.kind() == Some(ObjectType::Blob) {
+            entries.push((format!("{dir}{}", String::from_utf8_lossy(entry.name_bytes())), entry.id()));
         }
         TreeWalkResult::Ok
-    })
-    .or_else(|e| if more { Ok(()) } else { Err(e) })?;
-    if let Some(e) = failure {
-        return Err(e.into());
+    })?;
+    let mut matches: Vec<Match> = vec![];
+    let (mut from, mut size) = (0, 200);
+    // More files at a time as it goes on: a common word is found in the
+    // first few, and the others needn't be read then.
+    while from < entries.len() && matches.len() < limit {
+        let batch = &entries[from..entries.len().min(from + size)];
+        from += batch.len();
+        size = 4000;
+        let found = super::spread::spread(repo_path, batch, 20, |repo, blocks| {
+            Ok(blocks.map(|(n, files)| (n, files.iter().map(|(path, id)| look(repo, path, *id)).collect::<Vec<_>>())).collect())
+        })?;
+        for m in found.into_iter().flatten() {
+            matches.extend(m?);
+            if matches.len() >= limit {
+                break;
+            }
+        }
     }
-    Ok(GrepResult { matches, files: files.len(), more })
+    let more = matches.len() >= limit;
+    matches.truncate(limit);
+    let files = matches.iter().map(|m| m.path.as_str()).collect::<std::collections::HashSet<_>>().len();
+    Ok(GrepResult { matches, files, more })
+}
+
+/// What a search looks for.
+enum Sought {
+    /// Text, as it is.
+    Exact(String),
+    /// Text in lower case, whatever case it's found in.
+    AnyCase(String),
+    /// A pattern for a line, and the same for a whole file at once: ^ and $
+    /// at each line's ends (CRLF ones too).
+    Pattern(regex_lite::Regex, regex_lite::Regex),
+}
+
+/// A letter for comparing without regard to case. One for one, so places in a
+/// line stay the same.
+fn lower(c: char) -> char {
+    let mut l = c.to_lowercase();
+    l.next().filter(|_| l.next().is_none()).unwrap_or(c)
+}
+
+impl Sought {
+    fn new(query: &str, case: bool, regex: bool) -> Result<Self> {
+        if !regex {
+            return Ok(if case { Sought::Exact(query.into()) } else { Sought::AnyCase(query.chars().map(lower).collect()) });
+        }
+        let build = |lines: bool| {
+            let mut b = regex_lite::RegexBuilder::new(query);
+            b.case_insensitive(!case).multi_line(lines).crlf(lines);
+            b.build().map_err(|e| Error::Msg(format!("That isn't a valid regular expression: {e}")))
+        };
+        Ok(Sought::Pattern(build(false)?, build(true)?))
+    }
+
+    /// Whether it's anywhere in `text`.
+    fn is_in(&self, text: &str) -> bool {
+        match self {
+            Sought::Exact(q) => memchr::memmem::find(text.as_bytes(), q.as_bytes()).is_some(),
+            Sought::AnyCase(q) if q.is_ascii() => contains_ignoring_ascii_case(text.as_bytes(), q.as_bytes()),
+            Sought::AnyCase(q) => !text.is_ascii() && memchr::memmem::find(text.chars().map(lower).collect::<String>().as_bytes(), q.as_bytes()).is_some(),
+            Sought::Pattern(_, whole) => whole.is_match(text),
+        }
+    }
+
+    /// Where it is in a line, counted in characters.
+    fn places(&self, line: &str) -> Vec<[usize; 2]> {
+        let chars = |to: usize, l: &str| l[..to].chars().count();
+        let all = |l: &str, q: &str| l.match_indices(q).map(|(i, m)| [chars(i, l), chars(i + m.len(), l)]).collect();
+        match self {
+            Sought::Pattern(re, _) => re.find_iter(line).filter(|m| m.end() > m.start()).map(|m| [chars(m.start(), line), chars(m.end(), line)]).collect(),
+            _ if !self.is_in(line) => vec![],
+            Sought::Exact(q) => all(line, q),
+            Sought::AnyCase(q) if q.is_ascii() => all(&line.to_ascii_lowercase(), q),
+            Sought::AnyCase(q) => all(&line.chars().map(lower).collect::<String>(), q),
+        }
+    }
+}
+
+/// The lines of a file that have it, `limit` at most.
+fn matches_in(sought: &Sought, path: &str, text: &str, limit: usize) -> Vec<Match> {
+    let mut out = vec![];
+    for (i, line) in text.lines().enumerate() {
+        let found = sought.places(line);
+        if found.is_empty() {
+            continue;
+        }
+        // Very long lines (minified files) are trimmed around the first match.
+        let (shown, ranges) = if line.chars().count() > 400 {
+            let start = found[0][0].saturating_sub(60);
+            let s: String = line.chars().skip(start).take(300).collect();
+            // (One further along: after the "…".)
+            let r = found.iter().filter(|r| r[0] >= start && r[1] <= start + 300).map(|r| [r[0] - start + 1, r[1] - start + 1]).collect();
+            (format!("…{s}…"), r)
+        } else {
+            (line.to_string(), found)
+        };
+        out.push(Match { path: path.to_string(), line: i + 1, text: shown, ranges });
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
 }
 
 /// `needle` (lower case) in `hay`, either case, without copying `hay`.
 fn contains_ignoring_ascii_case(hay: &[u8], needle: &[u8]) -> bool {
     let Some(&first) = needle.first() else { return true };
-    let (lo, up) = (first, first.to_ascii_uppercase());
-    let mut from = 0;
-    while let Some(at) = hay[from..].iter().position(|&c| c == lo || c == up) {
-        let i = from + at;
-        if hay.len() - i < needle.len() {
-            return false;
-        }
-        if hay[i..i + needle.len()].eq_ignore_ascii_case(needle) {
-            return true;
-        }
-        from = i + 1;
-    }
-    false
-}
-
-fn regex_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if "\\.+*?()|[]{}^$#&-~".contains(c) {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
+    memchr::memchr2_iter(first, first.to_ascii_uppercase(), hay).any(|i| hay.get(i..i + needle.len()).is_some_and(|h| h.eq_ignore_ascii_case(needle)))
 }
 
 // ---- Repository settings ----

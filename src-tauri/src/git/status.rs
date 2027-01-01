@@ -57,13 +57,13 @@ fn state_name(s: RepositoryState) -> &'static str {
 const WORKDIR_RENAME_PAIRS: usize = 100_000;
 
 /// Status, finding renames in the working tree only where that's cheap.
+/// (Staged ones are found by `pair_staged`.)
 fn statuses_with_renames(repo: &Repository) -> Result<git2::Statuses<'_>> {
     let opts = |workdir_renames: bool| {
         let mut o = StatusOptions::new();
         o.include_untracked(true)
             .recurse_untracked_dirs(true)
             .include_ignored(false)
-            .renames_head_to_index(true)
             .renames_index_to_workdir(workdir_renames);
         o
     };
@@ -133,6 +133,36 @@ pub fn status(repo_path: &str) -> Result<WorkingStatus> {
     describe(&repo, &statuses)
 }
 
+/// Turn a deleted and a new file in `staged` into one renamed file, where
+/// that's what happened.
+fn pair_staged(repo: &Repository, statuses: &git2::Statuses, staged: &mut Vec<FileEntry>) -> Result<()> {
+    let some = |kind: &str| staged.iter().any(|f| f.status == kind);
+    if !some("deleted") || !some("added") {
+        return Ok(());
+    }
+    let head = repo.head()?.peel_to_tree()?;
+    let compare = |paths: &[&str]| {
+        let mut o = git2::DiffOptions::new();
+        o.disable_pathspec_match(true);
+        for p in paths {
+            o.pathspec(p);
+        }
+        Ok(repo.diff_tree_to_index(Some(&head), None, Some(&mut o))?)
+    };
+    let (gone, new) = super::renames::sides_of(statuses.iter().filter_map(|e| e.head_to_index()));
+    let pairs = super::renames::pairs(gone, new, compare)?;
+    let was: std::collections::HashSet<&str> = pairs.iter().map(|(g, _)| g.path.as_str()).collect();
+    let old: std::collections::HashMap<&str, &str> = pairs.iter().map(|(g, n)| (n.path.as_str(), g.path.as_str())).collect();
+    staged.retain(|f| f.status != "deleted" || !was.contains(f.path.as_str()));
+    for f in staged.iter_mut().filter(|f| f.status == "added") {
+        if let Some(from) = old.get(f.path.as_str()) {
+            f.old_path = Some(from.to_string());
+            f.status = "renamed";
+        }
+    }
+    Ok(())
+}
+
 fn describe(repo: &Repository, statuses: &git2::Statuses) -> Result<WorkingStatus> {
     let mut staged = Vec::new();
     let mut unstaged = Vec::new();
@@ -194,6 +224,7 @@ fn describe(repo: &Repository, statuses: &git2::Statuses) -> Result<WorkingStatu
             unstaged.push(FileEntry { path: p, old_path: old, status: kind });
         }
     }
+    pair_staged(repo, statuses, &mut staged)?;
     staged.sort_by(|a, b| a.path.cmp(&b.path));
     unstaged.sort_by(|a, b| a.path.cmp(&b.path));
     conflicted.sort_by(|a, b| a.path.cmp(&b.path));
